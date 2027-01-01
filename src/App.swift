@@ -8,7 +8,7 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
-let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.95"
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.95b"
 
 struct AgentPortLogo: View {
     @Environment(\.colorScheme) private var scheme

@@ -61,8 +61,8 @@ import SwiftUI
         let app = NSApplication.shared
         app.applicationIconImage = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort.icns"))
         guard app.applicationIconImage?.isValid == true, AgentPortLogo.light?.isValid == true, AgentPortLogo.dark?.isValid == true,
-              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.95" else { throw Failure("missing icon, wordmark or version") }
-        print("PASS release 1.95 icon and both wordmarks decode")
+              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.95b" else { throw Failure("missing icon, wordmark or version") }
+        print("PASS release 1.95b icon and both wordmarks decode")
         let model = Model()
         func waitForList(_ m:Model) throws {
             let until=Date(timeIntervalSinceNow:5)
@@ -225,7 +225,7 @@ import SwiftUI
         guard launched.restore,launched.backups.count==3, launched.archive==launched.backups.first?.file,
               launched.backups.last?.format=="旧版 ZIP",launched.backups.last?.timestamp.contains("2025-12-31")==true,
               launched.backups.first(where:{$0.file.path==renamed.path})?.title=="WorkBuddy · 含工作区" else {throw Failure("multi startup: \(launched.backups)")}
-        print("PASS multiple backups sorted on launch, 1.7, renamed 1.95, no ordinary ZIP, hidden file or symlink")
+        print("PASS multiple backups sorted on launch, 1.7, renamed 1.95b, no ordinary ZIP, hidden file or symlink")
         model.openLibrary(prefer:first);try waitForList(model)
         guard model.archive?.path==first.path else {throw Failure("reveal saved backup")}
         _ = try draw("restore-dark",.darkAqua)
@@ -310,7 +310,7 @@ import SwiftUI
         guard model.health?.repair?.count==1,model.repairReceipt==nil,model.environmentPage==2 else {throw Failure("recheck mutated patch")}
         print("PASS version drift, one previewable repair, recheck without applying or running a client")
         model.reset(); model.restore = false; model.step = 3
-        model.inventory=reference;model.resultURL = sample; model.result = "已从最终 ZIP 试还原并校验通过\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\n请携带 AgentPort 1.95 和所需 ZIP，密码分开保管。授权与系统工具需单独核对。\n\n"+sample.lastPathComponent
+        model.inventory=reference;model.resultURL = sample; model.result = "已从最终 ZIP 试还原并校验通过\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\n请携带 AgentPort 1.95b 和所需 ZIP，密码分开保管。授权与系统工具需单独核对。\n\n"+sample.lastPathComponent
         _ = try draw("complete-dark",.darkAqua)
         model.back()
         guard model.step == 0 && model.pass.isEmpty && model.resultURL == nil else { throw Failure("incomplete reset") }

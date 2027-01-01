@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 func backupName(_ sources:[Source], at date:Date = Date(), flavor:BackupFlavor = .full,scope:BackupScope=BackupScope()) -> String {
     let f=DateFormatter(); f.locale=Locale(identifier:"en_US_POSIX"); f.dateFormat="yyyy-MM-dd_HH-mm-ss"
@@ -40,7 +41,7 @@ func companionURL(for app:URL, in parent:URL) throws -> URL {
     let origin = app.deletingLastPathComponent().resolvingSymlinksInPath()
     if let a=try info(origin),let b=try info(parent.resolvingSymlinksInPath()),a.st_dev == b.st_dev,a.st_ino == b.st_ino { return app }
     var vacant:URL?
-    let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.95"
+    let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.95b"
     let alternate="AgentPort \(version).app"
     for name in ["AgentPort.app",alternate] {
         let dest=parent.child(name)
@@ -107,16 +108,53 @@ private struct OutputVolume {
             let fd=openat(dir,name,O_CREAT|O_EXCL|O_NOFOLLOW|O_RDWR|O_CLOEXEC,0o600)
             guard fd>=0 else {throw failure(errno)}
             let handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
-            var saved=false,created=stat()
-            func matches()->Bool {
-                var item=stat()
-                return fstatat(dir,name,&item,AT_SYMLINK_NOFOLLOW)==0 && item.st_dev==created.st_dev && item.st_ino==created.st_ino
+            let mismatch=Failure("[D06] 目标盘副本与本机校验包内容不同。")
+            let replaced=Failure("[D07] 目标文件已被移走或替换，无法确认文件身份。")
+            let resized=Failure("[D08] 目标文件大小与本机校验包不符。")
+            let unreadable=Failure("[D09] 无法重新打开或完整回读目标文件，请检查连接和访问权限。")
+            var saved=false,path=name,live=fd,reader:FileHandle?,pin:Int32 = -1
+            func same(_ a:stat,_ b:stat)->Bool {
+                a.st_mode & S_IFMT == S_IFREG && b.st_mode & S_IFMT == S_IFREG &&
+                a.st_dev==identity.st_dev && a.st_dev==b.st_dev && a.st_ino==b.st_ino
             }
-            defer {if !saved && matches() {_=unlinkat(dir,name,0)};try? handle.close()}
-            guard fstat(fd,&created)==0 else {throw failure(errno)}
+            // ExFAT assigns a different file ID on first allocation. Always compare
+            // the current descriptor to the current directory entry, even on cancel.
+            func current() throws -> stat {
+                var opened=stat(),entry=stat()
+                guard fstat(live,&opened)==0, fstatat(dir,path,&entry,AT_SYMLINK_NOFOLLOW)==0,
+                      same(opened,entry) else {throw replaced}
+                return opened
+            }
+            defer {
+                if !saved,(try? current()) != nil {_=unlinkat(dir,path,0)}
+                if pin>=0 {close(pin)}
+                try? reader?.close();try? handle.close()
+            }
+            _=try current()
             let input=try FileHandle(forReadingFrom:zip);defer{try? input.close()}
+            var original=SHA256(),copy=SHA256(),written=stat()
             for verify in [false,true] {
-                if verify {try handle.synchronize();try handle.seek(toOffset:0);try input.seek(toOffset:0)}
+                if verify {
+                    try handle.synchronize();try check()
+                    written=try current()
+                    guard written.st_size==size else {throw resized}
+                    // Pin the written object across closing the writer, preventing
+                    // its inode from being recycled before the independent open.
+                    pin=fcntl(fd,F_DUPFD_CLOEXEC,0)
+                    guard pin>=0 else {throw unreadable}
+                    live=pin
+                    try handle.close()
+                    _=try current()
+                    let fresh=openat(dir,path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK)
+                    guard fresh>=0 else {throw unreadable}
+                    reader=FileHandle(fileDescriptor:fresh,closeOnDealloc:true)
+                    var statNow=stat()
+                    guard fstat(fresh,&statNow)==0,same(written,statNow) else {throw replaced}
+                    live=fresh
+                    close(pin);pin = -1
+                    guard try current().st_size==size else {throw resized}
+                    try input.seek(toOffset:0)
+                }
                 var done:Int64=0
                 repeat {
                     let ratio=Double(done)/Double(max(1,size))
@@ -125,20 +163,34 @@ private struct OutputVolume {
                     if done==size {break}
                     let length=Int(min(size-done,2<<20))
                     try autoreleasepool {
-                        let mismatch=Failure("[D06] 目标盘副本与本机校验包不同。")
                         let data=try readExactly(input,length,or:mismatch)
-                        if verify {guard try readExactly(handle,length,or:mismatch)==data else {throw mismatch}}
-                        else {try handle.write(contentsOf:data)}
+                        if verify {
+                            guard let reader else {throw unreadable}
+                            let bytes:Data
+                            do {bytes=try readExactly(reader,length,or:unreadable)} catch {
+                                guard try current().st_size==size else {throw resized}
+                                throw unreadable
+                            }
+                            guard bytes==data else {throw mismatch}
+                            copy.update(data:bytes)
+                        } else {original.update(data:data);try handle.write(contentsOf:data)}
                     }
                     done+=Int64(length)
                 } while true
             }
-            try check();try confirm()
-            guard matches(),try handle.seekToEnd()==UInt64(size) else {throw Failure("[D06] 目标文件已变化。")}
-            try handle.close()
-            if !direct && renameatx_np(dir,name,dir,final,UInt32(RENAME_EXCL)) != 0 {
-                throw failure(errno)
+            guard original.finalize()==copy.finalize() else {throw mismatch}
+            try confirm();try check()
+            let verified=try current()
+            guard same(written,verified) else {throw replaced}
+            guard verified.st_size==size else {throw resized}
+            guard verified.st_mtimespec.tv_sec==written.st_mtimespec.tv_sec,
+                  verified.st_mtimespec.tv_nsec==written.st_mtimespec.tv_nsec else {throw Failure("[D10] 回读期间目标文件被修改，请停止其他写入后重试。")}
+            if !direct {
+                guard renameatx_np(dir,name,dir,final,UInt32(RENAME_EXCL))==0 else {throw failure(errno)}
+                path=final
             }
+            try check()
+            guard try current().st_size==size else {throw resized}
             saved=true
         }
         let direct=try needsDirectCreation()
