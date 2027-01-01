@@ -1,0 +1,59 @@
+import AppKit
+
+// Offscreen AppKit frame tests only. No window is ordered onscreen and no
+// desktop capture API is used. Geometry is checked against actual controls.
+@MainActor func checkChrome(_ window:NSWindow, root:URL, label:String) throws {
+    guard !window.isVisible, let host=window.contentView, let theme=host.superview else {throw Failure("invalid offscreen window")}
+    theme.layoutSubtreeIfNeeded()
+    let rects=chromeRects(window)
+    func find(_ view:NSView, _ test:(NSView)->Bool) -> NSRect? {
+        if test(view) && !view.isHidden && !view.bounds.isEmpty {
+            let box=view.convert(view.bounds,to:nil)
+            return NSRect(x:box.minX,y:window.frame.height-box.maxY,width:box.width,height:box.height)
+        }
+        for child in view.subviews { if let found=find(child,test) {return found} }
+        return nil
+    }
+    guard rects.count>=2, let bottom=rects.map(\.maxY).max(),
+          let logo=find(host,{$0 is ChromeLogoMarker}), let panel=find(host,{$0 is ChromePanelMarker}) else {
+        throw Failure("\(label) missing chrome geometry: \(rects)")
+    }
+    print("CHROME",label,"buttons",rects,"panel",panel,"logo",logo)
+    guard logo.width>120,logo.height>20,panel.width>200,panel.height>400,
+          panel.minY-bottom>=4,logo.minY-bottom>=14,
+          panel.contains(logo),rects.allSatisfy({ $0.minY>=0 && $0.minX>=0 && !$0.intersects(panel) && !$0.intersects(logo) }) else {
+        throw Failure("\(label) controls overlap panel or brand")
+    }
+    func capture(_ v:NSView) throws -> NSBitmapImageRep {
+        guard let image=v.bitmapImageRepForCachingDisplay(in:v.bounds) else {throw Failure("no offscreen backing")}
+        v.cacheDisplay(in:v.bounds,to:image)
+        return image
+    }
+    var image=try capture(theme)
+    func controlVisible(_ rect:NSRect) -> Bool {
+        let sx=CGFloat(image.pixelsWide)/window.frame.width, sy=CGFloat(image.pixelsHigh)/window.frame.height
+        func color(_ x:CGFloat) -> NSColor? {
+            image.colorAt(x:Int(x*sx),y:Int(rect.midY*sy))?.usingColorSpace(.sRGB)
+        }
+        guard let a=color(rect.midX),let b=color(max(0,rect.minX-1)) else {return false}
+        return a.alphaComponent>0.7 && abs(a.redComponent-b.redComponent)+abs(a.greenComponent-b.greenComponent)+abs(a.blueComponent-b.blueComponent)>0.08
+    }
+    let native=rects.allSatisfy(controlVisible)
+    if !native {
+        // Some macOS releases do not draw toolbar layers for inactive windows.
+        // In that case illustrate the measured button centres, not a guessed bar.
+        image=try capture(host)
+        guard let context=NSGraphicsContext(bitmapImageRep:image) else {throw Failure("no chrome graphics context")}
+        NSGraphicsContext.saveGraphicsState();NSGraphicsContext.current=context
+        let colors=[NSColor.systemRed,NSColor.systemYellow,NSColor.systemGreen]
+        for (r,color) in zip(rects,colors) {
+            let d=min(14,r.width,r.height)
+            let circle=NSBezierPath(ovalIn:NSRect(x:r.midX-d/2,y:window.frame.height-r.midY-d/2,width:d,height:d))
+            color.setFill();circle.fill();NSColor.black.withAlphaComponent(0.12).setStroke();circle.lineWidth=0.6;circle.stroke()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+    guard !window.isVisible, let png=image.representation(using:.png,properties:[:]),png.count>10000 else {throw Failure("empty chrome render")}
+    try png.write(to:root.appendingPathComponent(label+".png"))
+    print("PASS",label,"measured gaps: panel",panel.minY-bottom,"pt, logo",logo.minY-bottom,"pt;",native ? "native AppKit frame" : "measured button illustration")
+}

@@ -1,8 +1,8 @@
 import Foundation
 import zlib
 
-// A deliberately narrow ZIP profile: one already compressed and encrypted APORT,
-// a plain-text guide and the portable application. STORE keeps memory bounded,
+// Two narrow ZIP profiles: 1.8 contains only one compressed, encrypted APORT.
+// 1.7 also included a guide and application. STORE keeps memory bounded,
 // avoids recompressing ciphertext, and disallows ZIP expansion on import. We
 // reconstruct the entire central directory, including offsets and Unix modes,
 // from validated local records. No archive pathname is ever used for extraction.
@@ -86,7 +86,9 @@ private struct ZipIndex {
         entries.append(entry)
     }
     func trailer(at start: UInt64) throws -> Data {
-        guard packs == 1, names.contains("agentport.app"), names.contains("使用说明.txt") else { throw invalidZip }
+        let dataOnly = entries.count == 1 && entries[0].name.hasPrefix("AgentPort_备份_")
+        let legacy = directories.contains("AgentPort.app") && names.contains("使用说明.txt")
+        guard packs == 1, dataOnly || legacy else { throw invalidZip }
         var data = Data()
         for item in entries { data.append(item.header(central: true)) }
         let length = UInt32(data.count), count = UInt16(entries.count)
@@ -112,6 +114,15 @@ private func zipInput(_ url: URL, size: UInt64) throws -> FileHandle {
 }
 
 func zipKit(_ kit: URL, output: URL, progress: ProgressSink) throws {
+    // Retain the legacy writer for compatibility fixtures only.
+    try writeZip(kit, output:output, dataOnly:false, progress:progress)
+}
+
+func zipPayload(_ folder:URL, output:URL, progress:ProgressSink) throws {
+    try writeZip(folder, output:output, dataOnly:true, progress:progress)
+}
+
+private func writeZip(_ kit: URL, output: URL, dataOnly: Bool, progress: ProgressSink) throws {
     let now = Calendar(identifier: .gregorian).dateComponents([.year,.month,.day,.hour,.minute,.second], from: Date())
     let day = (min(127, max(0, now.year! - 1980)) << 9) | (now.month! << 5) | now.day!
     let time = (now.hour! << 11) | (now.minute! << 5) | (now.second! / 2)
@@ -131,8 +142,11 @@ func zipKit(_ kit: URL, output: URL, progress: ProgressSink) throws {
     }
     guard let root = try info(kit), root.st_mode & S_IFMT == S_IFDIR else { throw invalidZip }
     try scan(kit, "")
+    if dataOnly {
+        guard index.entries.count == 1, index.entries[0].isPack else { throw invalidZip }
+    }
     let guide = Data("在新设备打开 AgentPort，选择还原并打开原始 ZIP 或 .aport 文件。\n".utf8)
-    let addGuide = !index.entries.contains { $0.name == "使用说明.txt" }
+    let addGuide = !dataOnly && !index.entries.contains { $0.name == "使用说明.txt" }
     if addGuide {
         guard total.bytes <= Int64.max - Int64(guide.count) else { throw invalidZip }
         try index.add(ZipItem(name:"使用说明.txt", size:UInt64(guide.count), stamp:stamp))

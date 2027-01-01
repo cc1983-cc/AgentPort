@@ -34,9 +34,17 @@ import ImageIO
         let app = NSApplication.shared
         app.applicationIconImage = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort.icns"))
         guard app.applicationIconImage?.isValid == true, AgentPortLogo.light?.isValid == true, AgentPortLogo.dark?.isValid == true,
-              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.7" else { throw Failure("missing icon, wordmark or version") }
-        print("PASS release 1.7 icon and both wordmarks decode")
+              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.8" else { throw Failure("missing icon, wordmark or version") }
+        print("PASS release 1.8 icon and both wordmarks decode")
         let model = Model()
+        func waitForList(_ m:Model) throws {
+            let until=Date(timeIntervalSinceNow:5)
+            while m.listing && Date()<until { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.03)) }
+            guard !m.listing,m.libraryError.isEmpty else {throw Failure("library: "+m.libraryError)}
+        }
+        try waitForList(model)
+        guard model.backups.isEmpty && !model.restore else {throw Failure("startup without backups")}
+        print("PASS empty library starts on backup page")
         guard model.parent.path == bundle.deletingLastPathComponent().path, model.picked.count == 6, model.ready,model.groups.map(\.id)==["dsh","buddy","doubao","codex"] else { throw Failure("fixture discovery mismatch") }
         for g in model.groups where ["dsh","buddy"].contains(g.id) && fm.fileExists(atPath:home.child("Applications/"+g.name+".app/Contents/Resources/icon.icns").path) {
             guard g.icon?.isValid == true else {throw Failure("official icon decode")}; print("PASS icon from local app resources",g.name)
@@ -60,6 +68,7 @@ import ImageIO
             return value
         }
         let light = try draw("light",.aqua)
+        try checkChrome(window,root:root,label:"chrome-main")
         guard window.titleVisibility == .hidden, window.tabbingMode == .disallowed, window.titlebarAppearsTransparent, window.standardWindowButton(.closeButton) != nil, window.frame.size==rect.size, view.safeAreaInsets.top==0 else { throw Failure("native window chrome") }
         print("PASS hidden title, tabs off, standard close button present")
         model.phase=0.87
@@ -99,10 +108,45 @@ import ImageIO
         guard model.update?.percent == 59, model.status == "加密打包" else { throw Failure("progress update was not delivered") }
         print("PASS progress view received actual job callback")
         _ = try draw("progress-light",.aqua)
-        model.job = nil; model.reset(); model.restore = true
+        model.job = nil; model.openLibrary(); try waitForList(model)
+        _=try draw("library-empty",.aqua)
+        let local=bundle.deletingLastPathComponent()
+        let first=local.child(sample.lastPathComponent)
+        try fm.copyItem(at:sample,to:first)
+        let single=Model();try waitForList(single)
+        guard single.restore,single.backups.count==1,single.archive?.path==first.path,!single.ready else {throw Failure("single startup")}
+        print("PASS one backup discovered and selected at launch without unlocking")
+        let other=try makeDelivery(discover(source).filter{$0.group=="buddy"},home:source,parent:local,app:bundle,password:"fixture-other",progress:{_ in}).0
+        let renamed=local.child("办公室 Mac.zip");try moveNew(other,renamed)
+        let legacy=local.child("AgentPort_备份_2025-12-31_09-15-00_DSH+含工作区.zip")
+        let old=root.child("LegacyKit");try mkdirPrivate(old);try mkdirPrivate(old.child("AgentPort.app"))
+        _=try pack(discover(source).filter{$0.group=="dsh"},home:source,output:old.child("AgentPort-20251231-091500-ABCDE.aport"),password:"fixture-old",progress:{_ in})
+        try zipKit(old,output:legacy,progress:{_ in})
+        try put(local,"普通文档.zip",Data("not a backup".utf8));try put(local,".hidden.zip",Data("not a backup".utf8))
+        try fm.createSymbolicLink(at:local.child("alias.zip"),withDestinationURL:sample)
+        let launched=Model();try waitForList(launched)
+        guard launched.restore,launched.backups.count==3, launched.archive==launched.backups.first?.file,
+              launched.backups.last?.format=="旧版 ZIP",launched.backups.last?.timestamp.contains("2025-12-31")==true,
+              launched.backups.first(where:{$0.file.path==renamed.path})?.title=="WorkBuddy · 含工作区" else {throw Failure("multi startup: \(launched.backups)")}
+        print("PASS multiple backups sorted on launch, 1.7, renamed 1.8, no ordinary ZIP, hidden file or symlink")
+        model.openLibrary(prefer:first);try waitForList(model)
+        guard model.archive?.path==first.path else {throw Failure("reveal saved backup")}
         _ = try draw("restore-dark",.darkAqua)
         _ = try draw("restore-light",.aqua)
-        model.archive = sample; model.pass = "fixture-only"; model.advance()
+        try checkChrome(window,root:root,label:"chrome-library")
+        model.pass="clear-me";model.choose(renamed);guard model.pass.isEmpty && !model.ready else {throw Failure("password carried across")}
+        model.useForMerge(renamed);guard model.merging,model.flow.file==renamed,model.flow.password.isEmpty else {throw Failure("merge entry")}
+        model.flow.reset();model.merging=false
+        print("PASS selection clears password and sends only selected file to merge")
+        let second=root.child("OtherFolder");try mkdirPrivate(second)
+        try fm.copyItem(at:old.child("AgentPort-20251231-091500-ABCDE.aport"),to:second.child("旧项目.aport"))
+        try put(second,"AgentPort_备份_2024-01-01_12-00-00_DSH.zip",Data("incomplete".utf8))
+        model.reloadLibrary(second);try waitForList(model)
+        guard model.backups.count==2,model.backups.contains(where:{!$0.validHeader}),model.archive?.lastPathComponent=="旧项目.aport" else {throw Failure("raw detection and invalid ZIP")}
+        model.reloadLibrary();model.reloadLibrary(local,prefer:first);try waitForList(model)
+        guard model.archive?.path==first.path,model.backups.count==3 else {throw Failure("stale list")}
+        print("PASS folder change, raw APORT, damaged named backup, stale scan ignored")
+        model.pass = "fixture-only"; model.advance()
         let deadline = Date(timeIntervalSinceNow:12)
         while model.job != nil && Date() < deadline { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.05)) }
         guard model.step == 1 && !model.ready && model.comparison.map(\.status) == [.changed,.build,.unknown,.same] else { throw Failure("version preview missing: "+model.message) }
@@ -122,7 +166,7 @@ import ImageIO
         guard model.step == 0 && model.plan == nil && !model.acknowledged else { throw Failure("stale plan") }
         print("PASS verified archive, risk gate, recheck, restore targets, changed installation and back navigation")
         model.reset(); model.restore = false; model.step = 3
-        model.resultURL = sample; model.result = "已完成备份和完整性校验\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\n只需复制这一个 ZIP。新 Mac 上用 AgentPort 1.7 直接还原；没有应用时，先双击 ZIP 取出随包应用。请单独保管密码。\n\n"+sample.lastPathComponent
+        model.resultURL = sample; model.result = "已完成备份和完整性校验\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\nZIP 只含加密数据。换机时带上同目录的 AgentPort 1.8 和所需 ZIP；新机已有 1.8 时只需复制 ZIP。\n\n"+sample.lastPathComponent
         _ = try draw("complete-dark",.darkAqua)
         model.back()
         guard model.step == 0 && model.pass.isEmpty && model.resultURL == nil else { throw Failure("incomplete reset") }
@@ -130,6 +174,8 @@ import ImageIO
         model.merging=true
         let flow=model.flow
         _ = try draw("merge-start-light",.aqua)
+        try checkChrome(window,root:root,label:"chrome-merge")
+        try panel(MergeLibrary(m:model),"library-merge",NSSize(width:610,height:455))
         func waitForJob() throws {
             let end = Date(timeIntervalSinceNow:15)
             while model.job != nil && Date() < end { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.04)) }
@@ -155,7 +201,9 @@ import ImageIO
             try put(user,".codex/sessions/项目讨论.jsonl",Data(tag.utf8))
             try put(user,".workbuddy/items.db",Data(tag.utf8))
             let (url,_) = try makeDelivery(discover(user),home:user,parent:root,app:bundle,password:pass,progress:{_ in})
-            flow.file=url;flow.password=pass;flow.add(model);try waitForJob()
+            model.reloadLibrary(root);try waitForList(model)
+            guard let item=model.backups.first(where:{$0.file.path==url.path}) else {throw Failure("ZIP not listed for merge")}
+            model.useForMerge(item.file);flow.password=pass;flow.add(model);try waitForJob()
         }
         guard flow.sources.count == 2 && flow.password.isEmpty else { throw Failure("source unlock") }
         _ = try draw("merge-sources-dark",.darkAqua)
@@ -179,7 +227,7 @@ import ImageIO
         flow.back();guard flow.page == 2 && flow.outstanding == 0 else { throw Failure("lost decisions") }
         flow.reset();model.merging=false
         print("PASS two passwords, smart selection, search, required conflict decisions, preview, approval and back navigation")
-        print("PASS 22 offscreen views; no system appearance changes")
+        print("PASS 24 offscreen views; no system appearance changes")
         let target=root.child("migration.gif")
         guard let gif=CGImageDestinationCreateWithURL(target as CFURL,"com.compuserve.gif" as CFString,50,nil) else {throw Failure("GIF creation")}
         CGImageDestinationSetProperties(gif,[kCGImagePropertyGIFDictionary:[kCGImagePropertyGIFLoopCount:0]] as CFDictionary)

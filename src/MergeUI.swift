@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 
 final class MergeFlow: ObservableObject {
     @Published var page = 0
@@ -51,11 +50,6 @@ final class MergeFlow: ObservableObject {
     }
     func clearPlan() {
         plan=nil; selected=[]; choices=[:]; approved=false; versions=[]; category="全部"; product="全部工具"; search=""; detail=nil
-    }
-    func chooseFile() {
-        let p = NSOpenPanel(); p.prompt="选择备份包"; p.allowsMultipleSelection=false
-        p.allowedContentTypes=archiveTypes; p.directoryURL=bundle.deletingLastPathComponent()
-        if p.runModal() == .OK { file=p.url; password="" }
     }
     func add(_ m:Model) {
         guard let file, !password.isEmpty, m.job == nil else { return }
@@ -131,14 +125,14 @@ struct MergeWizard:View {
     private let steps=["添加来源","选择内容","解决冲突","确认合并","完成"]
     private var page:Int { flow.page }
     private var header:some View {
-        VStack(spacing:17) {
+        VStack(spacing:11) {
             HStack(spacing:10) {
-                AgentPortLogo(width:170).frame(height:40)
+                AgentPortLogo(width:170).chromeLogo().frame(height:40)
                 Divider().frame(height:23).padding(.horizontal,6)
                 Text("选择迁移与合并").font(.system(size:20,weight:.semibold))
                 Text("离线 · \(appVersion)").versionTag()
                 Spacer()
-                Button { flow.reset(); m.merging=false } label: { Label(page == 4 ? "返回首页" : "退出合并",systemImage:"xmark.circle") }.buttonStyle(SmallButton())
+                Button { flow.reset(); m.merging=false; if m.restore { m.openLibrary() } } label: { Label(page == 4 ? "返回首页" : "退出合并",systemImage:"xmark.circle") }.buttonStyle(SmallButton())
             }
             HStack(spacing:10) {
                 ForEach(0..<5,id:\.self) { i in
@@ -150,7 +144,7 @@ struct MergeWizard:View {
                     }.fixedSize()
                 }
             }
-        }.padding(.horizontal,24).padding(.vertical,14).enamel(.note,20,2).padding(.horizontal,7).padding(.top,7)
+        }.padding(.horizontal,24).padding(.top,9).padding(.bottom,12).enamel(.note,20,2).padding(.horizontal,7).padding(.top,7)
     }
     private func note(_ text:String,_ warn:Bool=false) -> some View {
         HStack(alignment:.top,spacing:8) {
@@ -162,8 +156,8 @@ struct MergeWizard:View {
         VStack(alignment:.leading,spacing:14) {
             Text("一个包可挑选迁移，多个包可一起合并").font(.system(size:17,weight:.semibold))
             HStack(spacing:12) {
-                Button { flow.chooseFile() } label: {
-                    HStack { Image(systemName:"doc.zipper"); Text(flow.file?.lastPathComponent ?? "选择 ZIP 或 .aport 备份包").lineLimit(1).truncationMode(.middle); Spacer(); Image(systemName:"chevron.down") }.input().contentShape(Rectangle())
+                Button { m.reloadLibrary();m.showLibrary=true } label: {
+                    HStack { Image(systemName:"doc.zipper"); Text(flow.file?.lastPathComponent ?? "从备份库选择来源").lineLimit(1).truncationMode(.middle); Spacer(); Image(systemName:"chevron.down") }.input().contentShape(Rectangle())
                 }.buttonStyle(.plain).foregroundStyle(accent).help(flow.file?.path ?? "选择备份包")
                 if flow.file != nil { Button { flow.file=nil; flow.password="" } label: { Image(systemName:"xmark.circle") }.buttonStyle(.plain).help("取消待添加的文件") }
                 SecureField("这个包的密码",text:$flow.password).input().frame(width:210).onSubmit { flow.add(m) }
@@ -334,7 +328,7 @@ struct MergeWizard:View {
                 switch page { case 0:addSources;case 1:selection;case 2:resolve;case 3:review;default:finish }
             }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).padding(.horizontal,26).padding(.vertical,17)
             Divider();footer.padding(.horizontal,26).padding(.vertical,15)
-        }.enamel(.panel,24,4).disabled(m.job != nil)
+        }.enamel(.panel,24,4).chromePanel().disabled(m.job != nil)
         .sheet(item:$flow.detail) { r in
             VStack(alignment:.leading,spacing:13) {
                 Text(r.name).font(.title3.bold()).lineLimit(2)

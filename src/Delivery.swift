@@ -16,27 +16,80 @@ func validateDestination(_ sources:[Source], parent:URL, app:URL) throws {
         throw Failure("应用所在位置不可写或为系统临时位置。请把 AgentPort 移到可写的独立文件夹重新打开，或点「更改」选择其他位置。")
     }
 }
+// Reuse an exact copy, not just an application with the same name/version.
+// Walk only expected contents and reject links, extra files and special items.
+private func sameBundle(_ app:URL, _ candidate:URL) throws -> Bool {
+    func equal(_ source:URL,_ target:URL) throws -> Bool {
+        guard let a=try info(source),let b=try info(target), a.st_mode & S_IFMT == b.st_mode & S_IFMT else { return false }
+        switch a.st_mode & S_IFMT {
+        case S_IFDIR:
+            let names=try fm.contentsOfDirectory(atPath:source.path).sorted()
+            guard try fm.contentsOfDirectory(atPath:target.path).sorted() == names else { return false }
+            for n in names where try !equal(source.child(n),target.child(n)) { return false }
+            return true
+        case S_IFREG:
+            return a.st_size == b.st_size && fm.contentsEqual(atPath:source.path,andPath:target.path)
+        default: return false
+        }
+    }
+    return try equal(app,candidate) && fm.isExecutableFile(atPath:candidate.child("Contents/MacOS/AgentPort").path)
+}
+
+func companionURL(for app:URL, in parent:URL) throws -> URL {
+    let origin = app.deletingLastPathComponent().resolvingSymlinksInPath()
+    if let a=try info(origin),let b=try info(parent.resolvingSymlinksInPath()),a.st_dev == b.st_dev,a.st_ino == b.st_ino { return app }
+    var vacant:URL?
+    for name in ["AgentPort.app","AgentPort 1.8.app"] {
+        let dest=parent.child(name)
+        if let st=try info(dest) {
+            if st.st_mode & S_IFMT == S_IFDIR, (try? sameBundle(app,dest)) == true { return dest }
+        } else if vacant == nil { vacant=dest }
+    }
+    guard let vacant else { throw Failure("目标目录的 AgentPort.app 和 AgentPort 1.8.app 均被占用。为避免覆盖已有应用，请另选文件夹。") }
+    return vacant
+}
+
 func makeDelivery(_ sources:[Source],home:URL,parent:URL,app:URL,password:String,beforePublish:() throws -> Void = {},progress:ProgressSink) throws -> (URL,Report) {
+    guard password.count >= 8 else { throw Failure("密码至少需要 8 个字符。") }
     try validateDestination(sources,parent:parent,app:app)
+    let companion=try companionURL(for:app,in:parent)
     let scratch=parent.child(".AgentPort-kit-"+UUID().uuidString)
     try mkdirPrivate(scratch)
     defer { try? fm.removeItem(at:scratch) }
-    let (kit,report)=try makeKit(sources,home:home,parent:scratch,app:app,password:password) { u in
-        if u.phase != .done { try progress(TransferUpdate(u.phase,u.label,u.stats,u.total,u.fraction * 0.89)) }
+    let payload=scratch.child("payload")
+    try mkdirPrivate(payload)
+    let file=scratch.child("raw.aport")
+    func packing(_ u:TransferUpdate) throws {
+        try progress(TransferUpdate(u.phase,u.label,u.stats,u.total,u.fraction * 0.89))
     }
-    let zip=scratch.child("portable.zip")
-    try zipKit(kit,output:zip) { u in
-        try progress(TransferUpdate(.copy,"封装便携 ZIP",report.stats,report.stats,0.89+0.06*u.fraction))
-    }
-    guard kit.within(scratch), kit.pathComponents.count == scratch.pathComponents.count+1 else { throw corrupt }
-    try fm.removeItem(at:kit)
-    let check=try OpenedPack(zip,home:scratch) { u in
-        try progress(TransferUpdate(.verify,"回读 ZIP",report.stats,report.stats,0.95+0.049*u.fraction))
-    }
-    check.close()
-    try beforePublish()
+    let report=try pack(sources,home:home,output:file,password:password,excludingApp:app,progress:packing)
+    _=try readPack(file,password:password,expected:report,progress:packing)
     var dest=parent.child(backupName(sources,at:report.overview.date))
     if try info(dest) != nil { dest=parent.child(dest.deletingPathExtension().lastPathComponent+"_"+String(UUID().uuidString.prefix(6))+".zip") }
+    let entry=payload.child(dest.deletingPathExtension().lastPathComponent+".aport")
+    try moveNew(file,entry)
+    let zip=scratch.child("portable.zip")
+    try zipPayload(payload,output:zip) { u in
+        try progress(TransferUpdate(.copy,"封装加密数据 ZIP",report.stats,report.stats,0.89+0.06*u.fraction))
+    }
+    try fm.removeItem(at:entry)
+    let check=try OpenedPack(zip,home:scratch) { u in
+        try progress(TransferUpdate(.verify,"回读 ZIP",report.stats,report.stats,0.95+0.04*u.fraction))
+    }
+    check.close()
+    let publishApp=try info(companion) == nil
+    let staged=scratch.child("AgentPort.app")
+    if publishApp {
+        try progress(TransferUpdate(.copy,"复制同行应用",report.stats,report.stats,0.992))
+        try fm.copyItem(at:app,to:staged)
+        guard try sameBundle(app,staged) else { throw Failure("无法验证同行应用，请检查磁盘格式、权限及剩余空间。") }
+    }
+    try progress(TransferUpdate(.copy,"保存备份",report.stats,report.stats,0.999))
+    try beforePublish()
+    if publishApp { try moveNew(staged,companion) }
+    else if companion != app && (try? sameBundle(app,companion)) != true {
+        throw Failure("目标中的同行应用已发生变化，请重新备份。")
+    }
     try moveNew(zip,dest)
     try? progress(TransferUpdate(.done,"迁移包已保存",report.stats,report.stats,1))
     return (dest,report)

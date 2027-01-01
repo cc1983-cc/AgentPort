@@ -118,7 +118,7 @@ private let ignored: Set<String> = ["Cookies", "Cookies-journal", "Login Data", 
 private func excluded(_ root: String, _ name: String, _ depth: Int) -> Bool {
     if ignored.contains(name) && (catalog[root]?.id != "projects" && catalog[root] != nil || name != "lockfile") { return true }
     if root == ".workbuddy" && depth == 1 && ["auth", "security", "machine-id"].contains(name) { return true }
-    if name.hasSuffix(".aport") || name == "AgentPort.app" || (name.hasPrefix("AgentPort_备份_") && name.hasSuffix(".zip")) { return true }
+    if name.hasSuffix(".aport") || name == "AgentPort.app" || name == "AgentPort 1.8.app" || (name.hasPrefix("AgentPort_备份_") && name.hasSuffix(".zip")) { return true }
     return false
 }
 
@@ -133,8 +133,9 @@ func checkSources(_ inputs: [Source], output: URL) throws {
     }
 }
 
-func pack(_ inputs: [Source], home: URL, output: URL, password: String, progress: ProgressSink) throws -> Report {
+func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludingApp:URL?=nil, progress: ProgressSink) throws -> Report {
     try checkSources(inputs, output: output.deletingLastPathComponent())
+    let activeApp=try excludingApp.flatMap { try info($0.resolvingSymlinksInPath()) }
     let ids = inputs.map(\.id)
     let meta = Overview(ids:ids, date:Date(), origin:home.path, clients:ClientProbe(home:home).snapshot(ids))
     try meta.validate()
@@ -149,6 +150,10 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, progress
     var scanned=[String:Mark]()
     func visit(_ url: URL, root: String, depth: Int) throws {
         guard depth < 256, let st = try info(url) else { throw Failure("文件消失或层级过深：\(url.path)。请退出相关程序后重试。") }
+        if let activeApp,st.st_dev==activeApp.st_dev,st.st_ino==activeApp.st_ino {
+            guard depth>0 else {throw Failure("不能把 AgentPort 自身作为备份来源。")}
+            stats.skipped += 1;return
+        }
         let name = depth == 0 ? "root" : url.lastPathComponent
         if writer == nil { scanned[url.path] = Mark(st) }
         else if scanned.removeValue(forKey:url.path) != Mark(st) { throw Failure("扫描后数据已变化：\(url.path)。请退出客户端和后台任务后重新备份。") }

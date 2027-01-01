@@ -2,9 +2,14 @@ import SwiftUI
 import AppKit
 
 struct Root: View {
+    @ObservedObject var m:Model
+    var body:some View { PortContent(m:m).modifier(WindowClearance()) }
+}
+struct PortContent: View {
     @ObservedObject var m: Model
+    @Environment(\.chromeInset) private var chromeInset
     private var steps: [String] {
-        m.restore ? ["打开备份包", "核对客户端版本", "确认还原范围", "还原完成"] : ["选择备份内容", "设置位置与密码", "确认备份信息", "备份完成"]
+        m.restore ? ["我的备份", "核对客户端版本", "确认还原范围", "还原完成"] : ["选择备份内容", "设置位置与密码", "确认备份信息", "备份完成"]
     }
     private var hints: [String] {
         m.restore ? ["选择文件并解锁", "检查兼容性", "查看新建与替换项", "检查迁移数据"] : ["选择本机应用", "保护迁移数据", "检查范围并打包", "拷贝到新设备"]
@@ -16,15 +21,15 @@ struct Root: View {
     private var rail: some View {
         VStack(alignment:.leading,spacing:0) {
             VStack(alignment:.leading,spacing:9) {
-                AgentPortLogo(width:188)
+                AgentPortLogo(width:184).chromeLogo().frame(maxWidth:.infinity)
                 HStack {
                     Text("智能体迁移助手").font(.system(size:12)).foregroundStyle(muted)
                     Spacer()
                     Text(appVersion).versionTag()
                 }
             }
-            Divider().padding(.vertical,17)
-            Label(m.restore ? "还原到这台 Mac" : "从这台 Mac 备份",systemImage:"laptopcomputer").font(.system(size:12,weight:.semibold)).foregroundStyle(accent).padding(.bottom,17)
+            Divider().padding(.vertical,13)
+            Label(m.restore ? "还原到这台 Mac" : "从这台 Mac 备份",systemImage:"laptopcomputer").font(.system(size:12,weight:.semibold)).foregroundStyle(accent).padding(.bottom,14)
             ForEach(0..<4,id:\.self) { i in
                 let active = m.step == i, done = i < m.step || m.step == 3
                 HStack(spacing:13) {
@@ -41,7 +46,7 @@ struct Root: View {
             Button { NSWorkspace.shared.open(bundle.child("Contents/Resources/使用说明.txt")) } label: {
                 Label("使用说明",systemImage:"questionmark.circle")
             }.buttonStyle(.plain).foregroundStyle(accent).padding(.top,13)
-        }.padding(.horizontal,23).padding(.top,24).padding(.bottom,132).frame(width:236,alignment:.leading)
+        }.padding(.horizontal,23).padding(.top,13).padding(.bottom,132).frame(width:236,alignment:.leading)
             .overlay(alignment:.bottom) {
                 #if UI_TEST
                 Harbor(previewPhase:m.phase).frame(height:122)
@@ -49,16 +54,16 @@ struct Root: View {
                 Harbor().frame(height:122)
                 #endif
             }
-            .enamel(.rail,24,4)
+            .enamel(.rail,24,4).chromePanel().padding(.top,chromeInset+4-12)
     }
     private func mode(_ restore: Bool) -> some View {
         let on = m.restore == restore
         return Button {
             guard !on else { return }
-            m.reset(); m.restore = restore
+            if restore { m.openLibrary() } else { m.reset(); m.restore=false }
         } label: {
-            Label(restore ? "还原" : "备份",systemImage:restore ? "arrow.down.to.line" : "arrow.up.to.line")
-                .font(.system(size:13,weight:.semibold)).frame(width:78,height:31)
+            Label(restore ? "还原 · 备份库" : "备份",systemImage:restore ? "arrow.down.to.line" : "arrow.up.to.line")
+                .font(.system(size:13,weight:.semibold)).frame(width:restore ? 114:71,height:31)
                 .foregroundColor(on ? accent : muted).background { if on { Color.clear.enamel(.card,12,2) } }.contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -74,7 +79,7 @@ struct Root: View {
             Spacer()
             HStack(spacing:2) {
                 mode(false); mode(true)
-                Button { m.reset(); m.merging = true } label: {
+                Button { m.reset(); m.merging = true; m.reloadLibrary() } label: {
                     Label("选择迁移与合并",systemImage:"square.stack.3d.up").font(.system(size:13,weight:.semibold)).fixedSize(horizontal:true,vertical:false).padding(.horizontal,9).frame(height:31).foregroundStyle(accent)
                 }.buttonStyle(.plain)
             }.padding(5).enamel(.field,16,0)
@@ -134,25 +139,22 @@ struct Root: View {
     }
     private var settings: some View {
         VStack(alignment:.leading,spacing:14) {
-            Label(m.restore ? "加密备份包" : "保存位置",systemImage:m.restore ? "doc.zipper" : "externaldrive").font(.headline)
-            let location = m.restore ? m.archive?.path : m.parent.path
-            Button { if m.restore { m.selectArchive() } else { m.selectFolder(extra:false) } } label: {
+            Label("保存位置",systemImage:"externaldrive").font(.headline)
+            Button { m.selectFolder(extra:false) } label: {
                 HStack {
-                    Text(location ?? "请选择 AgentPort ZIP 或 .aport 文件").lineLimit(1).truncationMode(.middle)
-                    Spacer(); Text(location == nil ? "选择文件" : "更改").foregroundStyle(accent)
+                    Text(m.parent.path).lineLimit(1).truncationMode(.middle)
+                    Spacer(); Text("更改").foregroundStyle(accent)
                 }.input().contentShape(Rectangle())
-            }.buttonStyle(.plain).help(location ?? "")
-            Text(m.restore ? "可直接打开原始 ZIP，自动解包并校验，不会运行包内程序。" : "默认与 AgentPort 放在一起。单个 ZIP 含应用、说明与加密数据，文件名显示日期和应用名。") .foregroundStyle(muted).font(.system(size:12))
+            }.buttonStyle(.plain).help(m.parent.path)
+            Text(m.parent.path==bundle.deletingLastPathComponent().path ? "与当前应用放在一起，只生成加密数据 ZIP。" : "ZIP 只含加密数据。将在所选目录放一份 AgentPort，已有相同副本时复用。") .foregroundStyle(muted).font(.system(size:12))
             Divider().padding(.vertical,5)
-            Label(m.restore ? "输入备份密码" : "设置备份密码",systemImage:"lock").font(.headline)
-            SecureField(m.restore ? "备份时设置的密码" : "至少 8 个字符，建议使用长密码",text:$m.pass).input()
-            if !m.restore {
-                SecureField("再次输入密码",text:$m.repeatPass).input()
-                let mismatch = !m.repeatPass.isEmpty && m.repeatPass != m.pass
-                Text(mismatch ? "两次输入的密码不一致。" : "密码不会随包保存，遗忘后无法找回。请单独保管。") .foregroundColor(mismatch ? caution : muted).font(.system(size:12))
-            }
+            Label("设置备份密码",systemImage:"lock").font(.headline)
+            SecureField("至少 8 个字符，建议使用长密码",text:$m.pass).input()
+            SecureField("再次输入密码",text:$m.repeatPass).input()
+            let mismatch = !m.repeatPass.isEmpty && m.repeatPass != m.pass
+            Text(mismatch ? "两次输入的密码不一致。" : "密码不会随包保存，遗忘后无法找回。请单独保管。") .foregroundColor(mismatch ? caution : muted).font(.system(size:12))
             Spacer(minLength:2)
-            note(m.restore ? "下一步将对比备份包与本机的客户端版本。之后还可逐项查看将被替换的目录。" : "备份包含所选的本地配置、插件、任务和会话，不含钥匙串及部分登录文件。")
+            note("备份包含所选的本地配置、插件、任务和会话，不含钥匙串及部分登录文件。")
         }
     }
     private func versionLine(_ name:String,_ from:String,_ to:String,_ status:String,_ color:Color) -> some View {
@@ -218,13 +220,14 @@ struct Root: View {
             Tile(icon:"checkmark.seal.fill",style:.sun,size:68)
             ScrollView { Text(m.result).multilineTextAlignment(.center).lineSpacing(6).textSelection(.enabled).frame(maxWidth:.infinity) }.frame(maxHeight:230)
             if m.restore { AuditButton(m:m) }
+            else { Button("在备份库中查看") { m.openLibrary(prefer:m.resultURL) }.buttonStyle(SmallButton()) }
             Spacer()
         }
     }
     private var controls: some View {
         HStack {
             if m.step > 0 { Button(m.step == 3 ? "返回首页" : "上一步") { m.back() }.buttonStyle(.plain).foregroundStyle(accent) }
-            else { Text(m.restore ? "校验不会更改本机数据" : "仅迁移本地数据，不含客户端安装包").font(.system(size:12)).foregroundStyle(muted) }
+            else { Text(m.restore ? "列表为包名摘要，解锁后核实内容，不写入目标。" : "仅迁移本地数据，不含客户端安装包").font(.system(size:12)).foregroundStyle(muted) }
             Spacer()
             Button { m.advance() } label: {
                 HStack(spacing:12) {
@@ -237,7 +240,7 @@ struct Root: View {
     var body: some View {
         ZStack {
             PortBackground()
-            if m.merging { MergeWizard(m:m,flow:m.flow).padding(.horizontal,13).padding(.top,12).padding(.bottom,17) } else {
+            if m.merging { MergeWizard(m:m,flow:m.flow).padding(.horizontal,13).padding(.top,chromeInset+4).padding(.bottom,17) } else {
             HStack(spacing:13) {
                 rail
                 VStack(alignment:.leading,spacing:16) {
@@ -245,7 +248,7 @@ struct Root: View {
                     Divider()
                     VStack(alignment:.leading,spacing:0) {
                         switch m.step {
-                        case 0: if m.restore { settings } else { sources }
+                        case 0: if m.restore { LibraryView(m:m) } else { sources }
                         case 1: if m.restore { comparison } else { settings }
                         case 2: review
                         default: completed
@@ -266,6 +269,10 @@ struct Root: View {
             NSApp.windows.first(where: { $0.title == "AgentPort" })?.standardWindowButton(.closeButton)?.isEnabled = !busy
         }
         .sheet(isPresented:$m.showPaths) { ScopeView(m:m) }
+        .sheet(isPresented:$m.showLibrary) { MergeLibrary(m:m) }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
+            if m.job==nil && !m.listing && ((m.restore && m.step==0) || m.showLibrary) { m.reloadLibrary() }
+        }
         .sheet(isPresented:$m.showAudit) { AuditView(notes:m.audit) }
         .alert("操作未完成",isPresented:Binding(get:{ !m.message.isEmpty }, set:{ if !$0 { m.message = "" } })) { Button("知道了") {} } message: { Text(m.message) }
     }

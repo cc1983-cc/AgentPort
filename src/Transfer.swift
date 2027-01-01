@@ -9,6 +9,8 @@ func moveNew(_ src: URL, _ dst: URL) throws {
         throw Failure("不能移动到 \(dst.path)：\(String(cString: strerror(errno)))。请检查权限，并确保数据和主目录在同一宗卷。")
     }
 }
+#if TEST_FIXTURES
+// Only the legacy regression suite still constructs 1.7-style application kits.
 func makeKit(_ sources: [Source], home: URL, parent: URL, app: URL, password: String, progress: ProgressSink) throws -> (URL, Report) {
     guard password.count >= 8 else { throw Failure("密码至少需要 8 个字符。") }
     try checkSources(sources, output: parent)
@@ -30,6 +32,7 @@ func makeKit(_ sources: [Source], home: URL, parent: URL, app: URL, password: St
     try? progress(TransferUpdate(.done, "已保存迁移包", report.stats, report.stats, 1))
     return (kit, report)
 }
+#endif
 
 struct RestorePlan {
     let home: URL, file: URL, report: Report, tag: String

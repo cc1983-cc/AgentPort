@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 
 #if UI_TEST
 let home = URL(fileURLWithPath:CommandLine.arguments[1]).child("Demo")
@@ -9,8 +8,7 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
-let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.7"
-let archiveTypes = [UTType.zip,UTType(filenameExtension:"aport")].compactMap { $0 }
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8"
 
 struct AgentPortLogo: View {
     @Environment(\.colorScheme) private var scheme
@@ -86,6 +84,13 @@ final class Model: ObservableObject {
     @Published var selected: Set<String> = []
     @Published var parent = bundle.deletingLastPathComponent()
     @Published var archive: URL?
+    @Published var libraryFolder = bundle.deletingLastPathComponent()
+    @Published var backups = [BackupItem]()
+    @Published var listing = false
+    @Published var libraryError = ""
+    @Published var showLibrary = false
+    private var generation=UUID()
+    private var launchScan=true
     @Published var pass = ""
     @Published var repeatPass = ""
     @Published var plan: RestorePlan?
@@ -113,12 +118,13 @@ final class Model: ObservableObject {
         if step == 3 { return resultURL != nil }
         if restore {
             guard archive != nil && !pass.isEmpty else { return false }
-            return step == 0 || (plan != nil && (comparison.risk == nil || acknowledged))
+            return step == 0 ? !listing : (plan != nil && (comparison.risk == nil || acknowledged))
         }
         return !picked.isEmpty && (step == 0 || (pass.count >= 8 && pass == repeatPass))
     }
     func advance() {
         guard ready else { return }
+        launchScan=false
         switch (restore,step) {
         case (_,3): if let resultURL { if restore { NSWorkspace.shared.open(resultURL) } else { NSWorkspace.shared.activateFileViewerSelecting([resultURL]) } }
         case (true,0), (_,2): start()
@@ -144,8 +150,51 @@ final class Model: ObservableObject {
     }
     init() {
         detect()
-        let nearby = (try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil, options: .skipsHiddenFiles))?.filter { $0.pathExtension.lowercased() == "aport" || ($0.lastPathComponent.hasPrefix("AgentPort_备份_") && $0.pathExtension.lowercased() == "zip") } ?? []
-        if nearby.count == 1 { archive = nearby.first; restore = true }
+        reloadLibrary()
+    }
+    func choose(_ file:URL?) {
+        pass=""; repeatPass=""; clearReview(); archive=file
+    }
+    func reloadLibrary(_ folder:URL?=nil, prefer:URL?=nil) {
+        let token=UUID();generation=token
+        let location=folder ?? libraryFolder
+        if location.path != libraryFolder.path {
+            libraryFolder=location;backups=[]
+            if restore && step == 0 { choose(nil) }
+        }
+        listing=true;libraryError=""
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let scan=Result { try BackupItem.scan(location) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self,self.generation==token else {return}
+                let previous=self.backups.first { $0.file==self.archive }
+                self.listing=false
+                switch scan {
+                case .success(let items): self.backups=items
+                case .failure: self.backups=[];self.libraryError="无法读取此目录，请检查访问权限或切换目录。"
+                }
+                let launch=self.launchScan;self.launchScan=false
+                guard self.job==nil,!self.merging,self.step==0,!self.showPaths else {return}
+                if launch && (!self.backups.isEmpty || !self.libraryError.isEmpty) { self.restore=true }
+                guard self.restore else {return}
+                if let prefer, self.backups.contains(where:{$0.file.path==prefer.path && $0.validHeader}) { self.choose(prefer);return }
+                let current=self.backups.first { $0.file.path==self.archive?.path && $0.validHeader }
+                if current == nil || current != previous { self.choose(current?.file ?? self.backups.first(where:\.validHeader)?.file) }
+            }
+        }
+    }
+    func openLibrary(prefer:URL?=nil) {
+        reset();restore=true;reloadLibrary(prefer:prefer)
+    }
+    func chooseLibraryFolder() {
+        let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;p.allowsMultipleSelection=false
+        p.prompt="查看这里的备份";p.directoryURL=libraryFolder
+        if p.runModal() == .OK,let dir=p.url { reloadLibrary(dir) }
+    }
+    func useForMerge(_ file:URL) {
+        guard job == nil else {return}
+        if !merging {reset();merging=true}
+        flow.file=file;flow.password="";showLibrary=false
     }
     func detect() {
         var missing = [String]()
@@ -168,7 +217,7 @@ final class Model: ObservableObject {
         omitWorkspaces.removeAll()
         selected = Set(active.map(\.id))
     }
-    func reset() { pass = ""; repeatPass = ""; clearReview(); step = 0; result = ""; resultURL = nil; audit=[]; showAudit=false }
+    func reset() { launchScan=false; pass = ""; repeatPass = ""; clearReview(); step = 0; result = ""; resultURL = nil; audit=[]; showAudit=false }
     func selectFolder(extra: Bool) {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false
         p.canCreateDirectories = true; p.showsHiddenFiles = extra; p.allowsMultipleSelection = false
@@ -183,11 +232,6 @@ final class Model: ObservableObject {
             let src = Source(id:id, url:u)
             extras.append(src)
         }
-    }
-    func selectArchive() {
-        let p = NSOpenPanel(); p.prompt = "打开备份包"; p.allowsMultipleSelection = false
-        p.allowedContentTypes = archiveTypes; p.directoryURL = parent
-        if p.runModal() == .OK, let url = p.url { reset(); archive = url }
     }
     func perform(_ title: String, _ task: @escaping (Job) throws -> (() -> Void)) {
         let j = Job(); job = j; status = title; update = nil; committing = false
@@ -225,7 +269,8 @@ final class Model: ObservableObject {
                 },progress:j.sink(self))
                 return {
                     self.reset(); self.resultURL = kit; self.step = 3
-                    self.result = "已完成备份和完整性校验\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\n只需复制这一个 ZIP。新 Mac 上用 AgentPort 1.7 直接还原；没有应用时，先双击 ZIP 取出随包应用。请单独保管密码。\n\n" + kit.path
+                    self.reloadLibrary(folder)
+                    self.result = "已完成备份和完整性校验\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\nZIP 只含加密数据。换机时带上同目录的 AgentPort 1.8 和所需 ZIP；新机已有 1.8 时只需复制 ZIP。\n\n" + kit.path
                 }
             }
         }
