@@ -27,7 +27,7 @@ let stroke = adaptive(0xE1DCD2,0x42413D)
 let caution = adaptive(0x994819,0xFFB77C)
 let success = adaptive(0x30684C,0xA7D2B0)
 
-private func warning(_ ids: [String]) throws {
+func warning(_ ids: [String]) throws {
     var names = Set<String>()
     for id in ids {
         if let product = catalog[id] {
@@ -77,6 +77,8 @@ struct Group: Identifiable {
 }
 
 final class Model: ObservableObject {
+    @Published var merging = false
+    let flow = MergeFlow()
     @Published var restore = false
     @Published var step = 0
     @Published var versions = [String:ClientVersion]()
@@ -307,8 +309,10 @@ class Delegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if Self.busy { NSSound.beep(); return .terminateCancel }
+        Self.lab?.close()
         return .terminateNow
     }
+    static weak var lab:MergeLab?
 }
 #if !UI_TEST
 @main struct AgentPort: App {

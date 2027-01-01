@@ -1,4 +1,4 @@
-# AgentPort 1.2
+# AgentPort 1.3
 
 macOS 13+ 原生 SwiftUI 工具，不需要第三方依赖或网络服务。最终用户只需解压发布包。操作方法及限制见随包《使用说明》。
 
@@ -9,9 +9,10 @@ macOS 13+ 原生 SwiftUI 工具，不需要第三方依赖或网络服务。最�
 ```bash
 bash build.sh
 bash tests/run.sh
+bash tests/merge.sh
 bash tests/views.sh
-# 可选：提供旧版源码目录，分别生成 1.0 和 1.1 样本再由 1.2 还原
-bash tests/run.sh ../AgentPort ../AgentPort-1.1
+# 可选：提供旧版源码目录，分别生成 1.0、1.1、1.2 样本再由 1.3 还原
+bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2
 ```
 
 构建生成双架构应用、临时签名和发布 ZIP。测试需 macOS 自带的 sandbox-exec，测试进程禁止网络、真实主目录数据读取和临时测试目录外的文件写入。测试会刻意尝试读取和追加项目中专门创建的边界探针，两次 Operation not permitted 属于预期。回归测试在临时目录内建立模拟主目录，以发布 ZIP 解压后的应用为复制样本，验证压缩、损坏检测、目录冲突、密码错误、切换故障回滚、链接、取消清理、进度单调性与签名。界面测试使用离屏 SwiftUI 组件，按窗口外观验证浅色和深色变化，不修改系统外观，渲染结果位于 build/previews。UI_TEST 只用于测试，发布版本不包含模拟主目录入口。
@@ -19,6 +20,9 @@ bash tests/run.sh ../AgentPort ../AgentPort-1.1
 总体进度不是剩余时间。备份按目录扫描（0–5%）、文件打包（5–75%）、回读校验（75–98%）、生成套件（98–100%）分段，处理量为数据字节数加每个文件 4096 单位元数据工作量。独立校验根据实际消费的加密帧占包大小的比例推进。还原解压最多 96%，完成目录切换后才到 100%。
 
 ## 格式和维护
+
+- `src/Merge.swift` 和 `src/MergeUI.swift`：独立的离线合并分支。1.2 的归档编码不变。读取包到私有暂存，按同路径内容、任务 ID 或 DSH 会话 ID 比对。默认不选中、不预设冲突决策。先创建结果与原件映射，提交时复核目标并禁止覆盖式重命名，失败尝试逆序回滚。异常终止不能保证事务性。依赖用户退出所有客户端及后台任务，不能用于并发编辑的文件系统。只合并可信归档，导入的工作区、配置与任务可能含有可执行指令。
+- 适配依据：本机 DSH 0.4.0-rc.2 的 @deepseek-ai/dsh-schedule README 第 79–141 行、dsh-session-persistence-jsonl README 第 57–79 行及 dsh-base/cordis.patch.yml 第 154–168 行。仅支持默认 JSON schedule v3 表，按任务级处理，并非完整调度器校验器；SQLite 和不识别的表只另存。会话按目录处理，不会合并日志事件或修改内部标识。测试只使用合成数据，未触碰用户配置。
 
 - `src/Workflow.swift`：四步窗口；`src/Versions.swift`：客户端元数据读取和风险比较。Overview.clients 可选，nil 表示旧包，空字典表示未读到版本。主版本或构建号不匹配、CLI 类型不同、无法核对均需确认；提交前再次对比。TEST_FIXTURES 与 UI_TEST 只使用临时目录内的模拟安装位置。
 

@@ -97,7 +97,7 @@ private struct Entry: Codable {
     var size: Int64 = 0, permissions: UInt16 = 0, modified: Double = 0, link: String = ""
 }
 struct TransferUpdate {
-    enum Phase: String { case scan = "统计范围", pack = "加密打包", verify = "完整性校验", copy = "生成迁移包", extract = "解压数据", commit = "切换目录", done = "已完成" }
+    enum Phase: String { case scan = "统计范围", pack = "加密打包", verify = "完整性校验", copy = "生成迁移包", extract = "解压数据", commit = "切换目录", merge = "合并数据", done = "已完成" }
     let phase: Phase, label: String, stats: Stats, total: Stats?, fraction: Double
     init(_ phase: Phase, _ label: String, _ stats: Stats, _ total: Stats?, _ fraction: Double) {
         self.phase = phase; self.label = label; self.stats = stats; self.total = total

@@ -17,12 +17,14 @@ run() (
 printf 'boundary' > build/boundary-probe
 run /bin/sh -c 'if /usr/bin/wc -c < "$1" || (printf forbidden >> "$1"); then exit 1; fi; echo "PASS isolation canary: read and write denied"' sh "$PWD/build/boundary-probe"
 for old in "$@"; do
+  extras=()
   case "$old" in
+    *1.2*) version=1.2; flags=(-DOLD11 -DTEST_FIXTURES); extras=("$old/src/Versions.swift") ;;
     *1.1*) version=1.1; flags=(-DOLD11) ;;
     *) version=1.0; flags=(-DOLD10) ;;
   esac
   mkdir "$root/$version"
-  swiftc -O "${flags[@]}" "$old"/src/{Archive,Engine,Transfer}.swift tests/Legacy.swift -o "$root/$version/Legacy"
+  swiftc -O "${flags[@]}" "$old"/src/{Archive,Engine,Transfer}.swift ${extras[@]+"${extras[@]}"} tests/Legacy.swift -o "$root/$version/Legacy"
   run "$root/$version/Legacy" "$root/$version"
 done
 run "$root/Checks" "$root/kit/AgentPort.app" "$root"

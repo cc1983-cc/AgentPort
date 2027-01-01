@@ -143,13 +143,13 @@ import Foundation
         try set(zero,"empty.txt",Data())
         _ = try makeKit([Source(id:"extra:Empty",url:zero)],home:src,parent:out,app:app,password:pass,progress:track)
         try trace("零字节文件",[.scan,.pack,.verify,.copy,.done])
-        for version in ["1.0","1.1"] {
+        for version in ["1.0","1.1","1.2"] {
             let legacy = base.deletingLastPathComponent().child(version+"/legacy.aport")
             if !fm.fileExists(atPath:legacy.path) { continue }
             let fresh = base.child("NewMac"+version); try mkdirPrivate(fresh)
             let oldReport = try readPack(legacy,password:"fixture-only",progress:noop)
             let oldRows = reader.compare(oldReport.overview)
-            try expect(oldRows.first?.source == "旧包未记录" && oldRows.risk != nil,"\(version) 旧包不误判为版本一致")
+            try expect(oldRows.first?.source == (version == "1.2" ? "未检测到" : "旧包未记录") && oldRows.risk != nil,"\(version) 旧包不误判为版本一致")
             let oldPlan = RestorePlan(home:fresh,file:legacy,report:oldReport,tag:timestamp())
             let oldCopy = try oldPlan.run(password:"fixture-only",app:app,beforeCommit:{},progress:noop)
             try expect(try oldCopy == nil && Data(contentsOf:fresh.child(".dsh/sessions/example.json")) == Data("旧版模拟会话".utf8),"还原 \(version) 生成的旧版备份到空白主目录")

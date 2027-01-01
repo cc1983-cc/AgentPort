@@ -98,6 +98,59 @@ import SwiftUI
         model.back()
         guard model.step == 0 && model.pass.isEmpty && model.resultURL == nil else { throw Failure("incomplete reset") }
         print("PASS completed workflow returns to first step")
-        print("PASS 12 offscreen views; no system appearance changes")
+        model.merging=true
+        let flow=model.flow
+        _ = try draw("merge-start-light",.aqua)
+        func waitForJob() throws {
+            let end = Date(timeIntervalSinceNow:15)
+            while model.job != nil && Date() < end { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.04)) }
+            guard model.job == nil && model.message.isEmpty else { throw Failure("merge job: "+model.message) }
+        }
+        func put(_ user:URL,_ key:String,_ data:Data) throws {
+            let f=user.child(key); try fm.createDirectory(at:f.deletingLastPathComponent(),withIntermediateDirectories:true); try data.write(to:f)
+        }
+        for tag in ["公司 Mac","家中 Mac"] {
+            let user=root.child(tag), pass="fixture-"+tag
+            try install(user,"DeepSeek Harness","0.4.0-rc.2","102")
+            try install(user,"Codex","26.111","521")
+            typealias Obj = [String:Any]
+            var tasks = [String:Obj]()
+            for (key,title) in [("daily","整理项目日报"),("weekly","每周待办汇总"),("unique-"+tag,tag == "公司 Mac" ? "检查发布进度" : "汇总个人笔记")] {
+                let record:Obj = ["id":key,"title":title,"prompt":key == "weekly" ? title : title+tag,"kind":"at","scheduledAt":"2099-01-01T01:00:00.000Z"]
+                tasks[key]=["record":record,"status":"active","target":["kind":"new","create":["destination":["kind":"default"]]] as Obj]
+            }
+            let o:Obj = ["unit":["name":"schedule","version":3] as Obj,"tables":["tasks":tasks],"global":NSNull()]
+            try put(user,".dsh/storages/schedule.json",JSONSerialization.data(withJSONObject:o))
+            try put(user,"Documents/Codex/项目计划.md",Data(tag.utf8))
+            try put(user,".codex/config.toml",Data(tag.utf8))
+            try put(user,".codex/sessions/项目讨论.jsonl",Data(tag.utf8))
+            try put(user,".workbuddy/items.db",Data(tag.utf8))
+            let url=root.child(tag+".aport")
+            _ = try pack(discover(user),home:user,output:url,password:pass,progress:{_ in})
+            flow.file=url;flow.password=pass;flow.add(model);try waitForJob()
+        }
+        guard flow.sources.count == 2 && flow.password.isEmpty else { throw Failure("source unlock") }
+        _ = try draw("merge-sources-dark",.darkAqua)
+        flow.advance(model);try waitForJob()
+        guard flow.page == 1 && flow.selected.isEmpty else { throw Failure("unexpected default selections") }
+        flow.recommend(); flow.category="定时任务";flow.search="日报"
+        guard flow.visible.count == 1 && flow.chosen.count == 6 && flow.conflicts.count == 3 else { throw Failure("search/recommend") }
+        flow.category="全部";flow.search=""
+        _ = try draw("merge-select-dark",.darkAqua)
+        _ = try draw("merge-select-light",.aqua)
+        flow.advance(model);flow.advance(model)
+        guard flow.page == 2 && flow.outstanding == 3 else { throw Failure("conflicts skipped") }
+        for r in flow.conflicts where r.category != "会话" { flow.choices[r.id] = r.taskID == nil ? .only(1) : .both }
+        _ = try draw("merge-conflicts-dark",.darkAqua)
+        _ = try draw("merge-conflicts-light",.aqua)
+        flow.advance(model);guard flow.page == 2 else { throw Failure("partial decisions bypassed") }
+        for r in flow.conflicts where flow.choices[r.id] == nil { flow.choices[r.id] = .both }
+        flow.advance(model);flow.advance(model)
+        guard flow.page == 3 && !flow.approved && model.job == nil else { throw Failure("approval bypassed") }
+        _ = try draw("merge-review-dark",.darkAqua)
+        flow.back();guard flow.page == 2 && flow.outstanding == 0 else { throw Failure("lost decisions") }
+        flow.reset();model.merging=false
+        print("PASS two passwords, smart selection, search, required conflict decisions, preview, approval and back navigation")
+        print("PASS 19 offscreen views; no system appearance changes")
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-private struct ActionStyle: ButtonStyle {
+struct ActionStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration:Configuration) -> some View {
         configuration.label.padding(.horizontal,21).frame(height:42)
@@ -30,7 +30,7 @@ struct Root: View {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:46,height:46)
                 VStack(alignment:.leading,spacing:3) {
                     Text("AgentPort").font(.system(size:21,weight:.bold,design:.rounded))
-                    Text("智能体迁移助手  ·  1.2").font(.system(size:11)).foregroundStyle(muted)
+                    Text("智能体迁移助手  ·  1.3").font(.system(size:11)).foregroundStyle(muted)
                 }
             }
             Divider().padding(.vertical,25)
@@ -77,7 +77,12 @@ struct Root: View {
                 Text(steps[m.step]).font(.system(size:25,weight:.semibold))
             }
             Spacer()
-            HStack(spacing:2) { mode(false); mode(true) }.padding(4).background(canvas,in:RoundedRectangle(cornerRadius:11))
+            HStack(spacing:2) {
+                mode(false); mode(true)
+                Button { m.reset(); m.merging = true } label: {
+                    Label("选择迁移与合并",systemImage:"square.stack.3d.up").font(.system(size:13,weight:.semibold)).padding(.horizontal,9).frame(height:31).foregroundStyle(accent)
+                }.buttonStyle(.plain)
+            }.padding(4).background(canvas,in:RoundedRectangle(cornerRadius:11))
         }
     }
     private func note(_ text: String, warning: Bool = false) -> some View {
@@ -227,6 +232,7 @@ struct Root: View {
     }
     var body: some View {
         ZStack {
+            if m.merging { MergeWizard(m:m,flow:m.flow) } else {
             HStack(spacing:0) {
                 rail
                 Rectangle().fill(stroke).frame(width:1)
@@ -245,6 +251,7 @@ struct Root: View {
                     controls
                 }.padding(.horizontal,32).padding(.vertical,26).background(surface)
             }.disabled(m.job != nil)
+            }
             if let job = m.job {
                 Color.black.opacity(0.42).ignoresSafeArea()
                 TransferCard(m:m,job:job)
