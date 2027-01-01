@@ -20,8 +20,9 @@ import AppKit
     }
     print("CHROME",label,"buttons",rects,"panel",panel,"logo",logo)
     let right=rects.map(\.maxX).max() ?? 0
-    guard logo.width>=115,logo.height>20,panel.width>200,panel.height>400,
-          panel.minY-bottom>=4,logo.minX-right>=15,abs(logo.midY-rects[0].midY)<1.5,
+    let merge=label=="chrome-merge"
+    guard logo.width>=210,logo.height>=41,panel.width>=210,panel.height>400,
+          panel.minY-bottom>=4,merge ? logo.minX-right>=20 : logo.minY-bottom>=15,
           logo.maxY<panel.minY,rects.allSatisfy({ $0.minY>=0 && $0.minX>=0 && !$0.intersects(panel) && !$0.intersects(logo) }) else {
         throw Failure("\(label) controls overlap panel or brand")
     }
@@ -56,5 +57,5 @@ import AppKit
     }
     guard !window.isVisible, let png=image.representation(using:.png,properties:[:]),png.count>10000 else {throw Failure("empty chrome render")}
     try png.write(to:root.appendingPathComponent(label+".png"))
-    print("PASS",label,"measured gaps: panel",panel.minY-bottom,"pt, horizontal logo",logo.minX-right,"pt; centre delta",abs(logo.midY-rects[0].midY),native ? "native AppKit frame" : "measured button illustration")
+    print("PASS",label,"brand width",logo.width,"pt, button clearance",merge ? logo.minX-right:logo.minY-bottom,"pt;",native ? "native AppKit frame" : "measured button illustration")
 }

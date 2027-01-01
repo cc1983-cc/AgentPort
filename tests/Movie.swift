@@ -30,7 +30,8 @@ private func label(_ ctx:CGContext, _ text:String, _ x:CGFloat, _ baseline:CGFlo
     CTLineDraw(CTLineCreateWithAttributedString(string),ctx)
 }
 
-private func render(_ buffer:CVPixelBuffer, _ frame:Int, _ mode:MigrationMode) throws {
+private func render(_ buffer:CVPixelBuffer, _ frame:Int, _ modes:[MigrationMode]) throws {
+    let mode=modes[frame/span]
     guard CVPixelBufferLockBaseAddress(buffer,[]) == kCVReturnSuccess else {throw MovieError("Pixel buffer lock")}
     defer {CVPixelBufferUnlockBaseAddress(buffer,[])}
     let flags = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
@@ -48,7 +49,7 @@ private func render(_ buffer:CVPixelBuffer, _ frame:Int, _ mode:MigrationMode) t
     ctx.setFillColor(color(0x315B63));ctx.fill(CGRect(x:64,y:145,width:1312,height:2))
     let size = CGSize(width:1364,height:1364.0*105/236)
     ctx.translateBy(x:38,y:165)
-    paintMigration(ctx,size:size,mode:mode,phase:Double(frame%span)/Double(span),dark:true)
+    paintReel(ctx,size:size,mode:mode,previous:frame<span ? nil:modes[frame/span-1],phase:Double(frame%span)/Double(span),dark:true)
 }
 
 private func encode(_ output:URL, _ modes:[MigrationMode]) async throws {
@@ -80,7 +81,7 @@ private func encode(_ output:URL, _ modes:[MigrationMode]) async throws {
         try autoreleasepool {
             var scratch:CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil,pool,&scratch)==kCVReturnSuccess,let buffer=scratch else {throw MovieError("Pixel buffer allocation")}
-            try render(buffer,frame,modes[frame/span])
+            try render(buffer,frame,modes)
             guard adapter.append(buffer,withPresentationTime:CMTime(value:Int64(frame),timescale:fps)) else {throw writer.error ?? MovieError("Append failed at frame \(frame)")}
         }
     }
@@ -115,7 +116,8 @@ private func verify(_ url:URL) async throws {
     static func main() async {
         do {
             guard CommandLine.arguments.count==2 else {throw MovieError("Usage: Movie OUTPUT.mp4")}
-            let modes=Array(MigrationMode.allCases)
+            var reel=Reel()
+            let modes=(0..<5).map { i in reel.advance(to:Double(i)*4);return reel.current }
             guard modes.count==5 else {throw MovieError("Expected five migration modes")}
             let path=URL(fileURLWithPath:CommandLine.arguments[1]);let fm=FileManager.default
             let tmp=path.deletingLastPathComponent().appendingPathComponent(".AgentPort-movie-"+UUID().uuidString+".mp4")

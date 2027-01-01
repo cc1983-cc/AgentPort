@@ -7,6 +7,39 @@ enum MigrationMode:Int, CaseIterable {
     var caption:String { ["将应用数据迁往新设备","压缩并加密所选数据","将备份导入目标设备","只带走勾选的内容","多个来源汇入一台 Mac"][rawValue] }
 }
 
+// Shuffle a complete set at a time. The first item in a new set may not
+// match the last item of the previous one. Drawing twice never advances time.
+struct Reel {
+    private var bag=[MigrationMode]()
+    private var index = -1
+    private(set) var current:MigrationMode = .direct
+    private(set) var previous:MigrationMode?
+    mutating func advance(to seconds:Double) {
+        let target=Int(max(0,seconds)/4)
+        while index<target {
+            if bag.isEmpty {
+                bag=MigrationMode.allCases.shuffled()
+                if index>=0 && bag.last==current {bag.swapAt(0,bag.count-1)}
+            }
+            if index>=0 {previous=current}
+            current=bag.removeLast();index+=1
+        }
+    }
+}
+
+func paintReel(_ ctx:CGContext,size:CGSize,mode:MigrationMode,previous:MigrationMode?,phase:Double,dark:Bool) {
+    guard let previous,phase<0.075 else {
+        paintMigration(ctx,size:size,mode:mode,phase:phase,dark:dark);return
+    }
+    let p=phase/0.075,fade=p*p*(3-2*p)
+    func layer(_ m:MigrationMode,_ t:Double,_ opacity:Double) {
+        ctx.saveGState();ctx.setAlpha(opacity);ctx.beginTransparencyLayer(auxiliaryInfo:nil)
+        paintMigration(ctx,size:size,mode:m,phase:t,dark:dark)
+        ctx.endTransparencyLayer();ctx.restoreGState()
+    }
+    layer(previous,0.99999,1-fade);layer(mode,phase,fade)
+}
+
 // Device-independent 236 x 105 artwork. The app and the movie use this same
 // absolute-time path evaluator; there are no sprite frames or fixed time steps.
 func paintMigration(_ ctx:CGContext, size:CGSize, mode:MigrationMode, phase:Double, dark:Bool) {

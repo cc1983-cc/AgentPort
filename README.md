@@ -1,6 +1,6 @@
-# AgentPort 1.9
+# AgentPort 1.91
 
-本版将品牌和原生窗口按钮同轴排版，测量真实按钮的最右边和纵向中心。MigrationArt.swift 的矢量函数同时用于应用和电影。MotionView.swift 使用原生屏幕同步信号，目标刷新率 60 Hz 或更高；实际帧率取决于显示器、系统和负载。离屏绘制耗时与视频解码检查不代表前台持续帧率。
+版本按 1.91、1.92、1.93 顺延。主窗口使用独立品牌侧栏，按真实系统按钮边界避让。MigrationArt.swift 的 Reel 将五个场景按轮洗牌，每段 4 秒，边界淡化 0.3 秒。应用和视频共用绘制函数。MotionView.swift 使用原生屏幕同步信号，目标刷新率 60 Hz 或更高；实际帧率取决于显示器、系统和负载。离屏绘制耗时与视频解码检查不代表前台持续帧率。
 
 macOS 13+ 原生 SwiftUI 工具，不需要第三方依赖或网络服务。最终用户只需解压发布包。操作方法及限制见随包《使用说明》。
 
@@ -17,8 +17,8 @@ bash tests/merge.sh
 bash tests/portable.sh
 bash tests/views.sh
 bash tests/movie.sh
-# 可选：提供旧版源码目录，分别生成旧版样本再由 1.9 还原
-bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2 ../AgentPort-1.3 ../AgentPort-1.5 ../AgentPort-1.6 ../AgentPort-1.7 ../AgentPort-1.8
+# 可选：提供旧版源码目录，分别生成旧版样本再由 1.91 还原
+bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2 ../AgentPort-1.3 ../AgentPort-1.5 ../AgentPort-1.6 ../AgentPort-1.7 ../AgentPort-1.8 ../AgentPort-1.9
 ```
 
 构建生成双架构应用、临时签名和发布 ZIP。测试需 macOS 自带的 sandbox-exec，测试进程禁止网络、真实主目录数据读取和临时测试目录外的文件写入。测试会刻意尝试读取和追加项目中专门创建的边界探针，两次 Operation not permitted 属于预期。回归测试在临时目录内建立模拟主目录，以发布 ZIP 解压后的应用为复制样本，验证压缩、损坏检测、目录冲突、密码错误、切换故障回滚、链接、取消清理、进度单调性与签名。界面测试使用离屏 SwiftUI 组件，按窗口外观验证浅色和深色变化，不修改系统外观，渲染结果位于 build/previews。UI_TEST 只用于测试，发布版本不包含模拟主目录入口。

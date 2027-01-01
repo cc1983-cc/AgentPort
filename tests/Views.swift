@@ -34,8 +34,8 @@ import SwiftUI
         let app = NSApplication.shared
         app.applicationIconImage = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort.icns"))
         guard app.applicationIconImage?.isValid == true, AgentPortLogo.light?.isValid == true, AgentPortLogo.dark?.isValid == true,
-              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.9" else { throw Failure("missing icon, wordmark or version") }
-        print("PASS release 1.9 icon and both wordmarks decode")
+              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.91" else { throw Failure("missing icon, wordmark or version") }
+        print("PASS release 1.91 icon and both wordmarks decode")
         let model = Model()
         func waitForList(_ m:Model) throws {
             let until=Date(timeIntervalSinceNow:5)
@@ -71,11 +71,26 @@ import SwiftUI
         try checkChrome(window,root:root,label:"chrome-main")
         guard window.titleVisibility == .hidden, window.tabbingMode == .disallowed, window.titlebarAppearsTransparent, window.standardWindowButton(.closeButton) != nil, window.frame.size==rect.size, view.safeAreaInsets.top==0 else { throw Failure("native window chrome") }
         print("PASS hidden title, tabs off, standard close button present")
-        model.phase=0.28;model.illustration = .merge
+        model.phase=0.28;model.previewMode = .merge
         let dark = try draw("dark",.darkAqua)
         try checkChrome(window,root:root,label:"chrome-dark")
-        guard model.motionMode == .merge,model.selected.count==4,!model.merging else {throw Failure("preview changed workflow")}
-        model.illustration=nil
+        guard model.previewMode == .merge,model.selected.count==4,!model.merging else {throw Failure("preview changed workflow")}
+        model.previewMode = .restore
+        var reel=Reel(),previous:MigrationMode?,orders=Set<[Int]>()
+        for batch in 0..<100 {
+            var cycle=[Int]()
+            for i in 0..<5 {
+                let start=Double(batch*5+i)*4
+                reel.advance(to:start)
+                guard reel.current != previous,reel.previous==previous else { throw Failure("consecutive animation duplicate") }
+                previous=reel.current;cycle.append(reel.current.rawValue)
+                reel.advance(to:start+3.9999)
+                guard reel.current==previous else {throw Failure("early animation switch")}
+            }
+            guard Set(cycle).count==5 else {throw Failure("missing animation")};orders.insert(cycle)
+        }
+        guard orders.count>1 else {throw Failure("fixed sequence")}
+        print("PASS 100 shuffled rounds, 500 clips, all five per round, no adjacent repeats, four seconds each; orders",orders.count)
         guard light > 0.75, dark >= 0, dark < 0.45 else { throw Failure("appearance did not follow host") }
         print("PASS same SwiftUI view responds to light and dark host appearance")
         let groups=model.groups
@@ -131,7 +146,7 @@ import SwiftUI
         guard launched.restore,launched.backups.count==3, launched.archive==launched.backups.first?.file,
               launched.backups.last?.format=="旧版 ZIP",launched.backups.last?.timestamp.contains("2025-12-31")==true,
               launched.backups.first(where:{$0.file.path==renamed.path})?.title=="WorkBuddy · 含工作区" else {throw Failure("multi startup: \(launched.backups)")}
-        print("PASS multiple backups sorted on launch, 1.7, renamed 1.9, no ordinary ZIP, hidden file or symlink")
+        print("PASS multiple backups sorted on launch, 1.7, renamed 1.91, no ordinary ZIP, hidden file or symlink")
         model.openLibrary(prefer:first);try waitForList(model)
         guard model.archive?.path==first.path else {throw Failure("reveal saved backup")}
         _ = try draw("restore-dark",.darkAqua)
@@ -169,7 +184,7 @@ import SwiftUI
         guard model.step == 0 && model.plan == nil && !model.acknowledged else { throw Failure("stale plan") }
         print("PASS verified archive, risk gate, recheck, restore targets, changed installation and back navigation")
         model.reset(); model.restore = false; model.step = 3
-        model.resultURL = sample; model.result = "已完成备份和完整性校验\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\nZIP 只含加密数据。换机时带上同目录的 AgentPort 1.9 和所需 ZIP；新机已有 1.9 时只需复制 ZIP。\n\n"+sample.lastPathComponent
+        model.resultURL = sample; model.result = "已完成备份和完整性校验\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\nZIP 只含加密数据。换机时带上同目录的 AgentPort 1.91 和所需 ZIP；新机已有 1.91 时只需复制 ZIP。\n\n"+sample.lastPathComponent
         _ = try draw("complete-dark",.darkAqua)
         model.back()
         guard model.step == 0 && model.pass.isEmpty && model.resultURL == nil else { throw Failure("incomplete reset") }

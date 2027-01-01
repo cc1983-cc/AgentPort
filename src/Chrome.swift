@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-// Real traffic lights share the brand strip. Measure both axes in window points.
+// Reserve the native window controls above the sidebar logo or beside the merge logo.
 @MainActor func chromeRects(_ window:NSWindow) -> [NSRect] {
     let buttons:[NSWindow.ButtonType] = [.closeButton,.miniaturizeButton,.zoomButton]
     return buttons.compactMap { kind in

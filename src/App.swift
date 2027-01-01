@@ -8,7 +8,7 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
-let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.9"
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.91"
 
 struct AgentPortLogo: View {
     @Environment(\.colorScheme) private var scheme
@@ -108,8 +108,6 @@ final class Model: ObservableObject {
     @Published var inaccessible = [String]()
     @Published var audit = [String]()
     @Published var showAudit = false
-    @Published var illustration:MigrationMode?
-    var motionMode:MigrationMode { illustration ?? (restore ? .restore : step==0 ? .direct : .backup) }
     var motionPhase:Double? {
         #if UI_TEST
         return phase
@@ -118,6 +116,7 @@ final class Model: ObservableObject {
         #endif
     }
     #if UI_TEST
+    @Published var previewMode:MigrationMode = .direct
     @Published var phase:Double? = 0.44
     #endif
     var picked: [Source] { groups.filter { selected.contains($0.id) }.flatMap(\.sources).filter { !omitWorkspaces.contains($0.id) } + extras }

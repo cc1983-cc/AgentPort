@@ -7,8 +7,9 @@ struct MotionView: NSViewRepresentable {
     let mode: MigrationMode
     let previewPhase: Double?
 
-    init(mode: MigrationMode, previewPhase: Double? = nil) {
-        self.mode = mode; self.previewPhase = previewPhase
+    let automatic:Bool
+    init(mode: MigrationMode, previewPhase: Double? = nil, automatic:Bool=false) {
+        self.mode = mode; self.previewPhase = previewPhase;self.automatic=automatic
     }
     func makeNSView(context: Context) -> CanvasView {
         let view = CanvasView(frame: .zero)
@@ -16,13 +17,15 @@ struct MotionView: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: CanvasView, context: Context) {
-        view.configure(mode, dark: context.environment.colorScheme == .dark,
+        view.configure(mode, automatic:automatic,dark: context.environment.colorScheme == .dark,
                        fixed: previewPhase ?? (context.environment.accessibilityReduceMotion ? 0.47 : nil))
     }
     static func dismantleNSView(_ view: CanvasView, coordinator: ()) { view.detach() }
 
     final class CanvasView: NSView {
         private var mode: MigrationMode?
+        private var automatic=false
+        private var reel=Reel()
         private var dark = false
         private var fixed: Double?
         private var endClock: (() -> Void)?
@@ -30,9 +33,10 @@ struct MotionView: NSViewRepresentable {
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-        func configure(_ newMode: MigrationMode, dark: Bool, fixed: Double?) {
-            guard mode != newMode || self.dark != dark || self.fixed != fixed else { return }
-            if mode != newMode { origin = CACurrentMediaTime(); elapsed = 0 }
+        func configure(_ newMode: MigrationMode, automatic:Bool,dark: Bool, fixed: Double?) {
+            guard mode != newMode || self.automatic != automatic || self.dark != dark || self.fixed != fixed else { return }
+            if mode != newMode || self.automatic != automatic { origin = CACurrentMediaTime(); elapsed = 0;reel=Reel() }
+            self.automatic=automatic
             mode = newMode; self.dark = dark; self.fixed = fixed
             reconcile(); needsDisplay = true
         }
@@ -41,7 +45,10 @@ struct MotionView: NSViewRepresentable {
             let time = endClock == nil ? elapsed : CACurrentMediaTime() - origin
             let phase = fixed ?? (time / 4).truncatingRemainder(dividingBy: 1)
             ctx.saveGState(); defer { ctx.restoreGState() }
-            paintMigration(ctx, size: bounds.size, mode: mode, phase: phase, dark: dark)
+            if automatic {
+                reel.advance(to:time)
+                paintReel(ctx,size:bounds.size,mode:reel.current,previous:reel.previous,phase:phase,dark:dark)
+            } else { paintMigration(ctx, size: bounds.size, mode: mode, phase: phase, dark: dark) }
         }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow(); detach()
