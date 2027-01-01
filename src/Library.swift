@@ -14,12 +14,11 @@ struct BackupItem: Identifiable, Equatable {
         var s=stat();guard fstat(fd,&s)==0,s.st_mode & S_IFMT == S_IFREG else { return nil }
         var prefix=[UInt8](repeating:0,count:1100)
         let n=read(fd,&prefix,1100)
-        let magic=Array("APORT001".utf8)
-        if !zip { return n>=40 && prefix.starts(with:magic) ? file.lastPathComponent:nil }
+        if !zip { return n>=40 && supportedArchiveHeader(prefix) ? file.lastPathComponent:nil }
         guard n>=30, prefix.starts(with:[80,75,3,4]),prefix[8]==0,prefix[9]==0 else { return nil }
         let length=Int(prefix[26])+Int(prefix[27])*256, extra=Int(prefix[28])+Int(prefix[29])*256
         let offset=30+length+extra
-        guard length>0,length<=1024,offset+40<=n,prefix[offset...].starts(with:magic),
+        guard length>0,length<=1024,offset+40<=n,supportedArchiveHeader(prefix[offset...]),
               let name=String(bytes:prefix[30..<(30+length)],encoding:.utf8),safeName(name),name.hasSuffix(".aport") else { return nil }
         return name
     }
@@ -28,7 +27,7 @@ struct BackupItem: Identifiable, Equatable {
         let fmt=DateFormatter();fmt.locale=Locale(identifier:"en_US_POSIX");fmt.dateFormat="yyyy-MM-dd_HH-mm-ss";fmt.isLenient=false
         let display=DateFormatter();display.locale=fmt.locale;display.dateFormat="yyyy-MM-dd  HH:mm:ss"
         let tag="AgentPort_备份_"
-        let known=Set(products.map { $0.id=="dsh" ? "DSH":$0.name.replacingOccurrences(of:" ",with:"") } + ["含工作区","附加目录"])
+        let known=Set(products.map { $0.id=="dsh" ? "DSH":$0.name.replacingOccurrences(of:" ",with:"") } + ["含工作区","附加目录","轻量备份","环境迁移"])
         var list=[BackupItem]()
         for file in files {
             let ext=file.pathExtension.lowercased(), zip=ext=="zip"

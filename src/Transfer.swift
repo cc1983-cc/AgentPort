@@ -52,6 +52,11 @@ struct RestorePlan {
             }
             try checkParents(dest, create: false)
             let existing = try info(dest)
+            #if !GUARD_OLD_ENGINE
+            if existing != nil && report.overview.flavor == .light {
+                throw Failure("轻量包不包含完整目录，不能替换已有数据。请改用选择迁移与合并，或使用完整备份。")
+            }
+            #endif
             if let st = existing, ![S_IFREG, S_IFDIR].contains(st.st_mode & S_IFMT) { throw Failure("目标是链接或特殊文件，已停止：\(dest.path)") }
             lines.append((existing == nil ? "新建  " : "替换  ") + "~" + dest.path.dropFirst(home.path.count))
         }
@@ -67,15 +72,18 @@ struct RestorePlan {
             } else if create { try mkdirPrivate(path) }
         }
     }
-    func run(password: String, app: URL, beforeCommit: () throws -> Void, progress: ProgressSink) throws -> URL? {
+    func run(password: String, reviewed:LocalPolicy?=nil, keepLocal:Bool=false, app: URL, beforeCommit: () throws -> Void, progress: ProgressSink) throws -> URL? {
         _ = try inspect(app: app)
+        let approved=try validatedPolicy(reviewed,keepLocal:keepLocal)
         try mkdirPrivate(work)
         var keepWork = false
         defer { if !keepWork { try? fm.removeItem(at: work) } }
         _ = try readDelivery(file, home:home, password: password, expected: report, staging: work, progress: progress)
         try progress(TransferUpdate(.commit, "正在检查还原目标", report.stats, report.stats, 0.96))
         let lines = try inspect(app: app)
+        for i in targets.indices {try approved.checkBeforeSwap(i,plan:self)}
         try beforeCommit()
+        guard try inspect(app:app)==lines, try policy()==approved else {throw Failure("还原位置或授权状态已变化，请重新预览。")}
         try mkdirPrivate(recovery)
         let log = recovery.child("目录对照.txt")
         let paths = targets
@@ -89,9 +97,15 @@ struct RestorePlan {
             try map.synchronize(); try map.close()
             for (i, dest) in paths.enumerated() {
                 try checkParents(dest, create: true)
-                if try info(dest) != nil {
+                try approved.checkBeforeSwap(i,plan:self)
+                let exists=try info(dest) != nil
+                #if !GUARD_OLD_ENGINE
+                guard !(exists && report.overview.flavor == .light) else {throw Failure("轻量包不能替换已有目录，请改用选择迁移与合并。")}
+                #endif
+                if exists {
                     try moveNew(dest, recovery.child(String(i))); old.append(i)
                 }
+                try approved.checkOriginal(i,plan:self,moved:exists)
                 try moveNew(work.child(String(i)), dest); applied.append(i)
                 // After commit begins, a cancellation must never interrupt the swap.
                 try? progress(TransferUpdate(.commit, "已切换 \(i+1)/\(paths.count) 处", report.stats, report.stats, 0.96 + 0.03 * Double(i+1) / Double(paths.count)))

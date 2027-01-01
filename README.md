@@ -1,4 +1,6 @@
-# AgentPort 1.91
+# AgentPort 1.92 · 环境迁移预览
+
+使用说明见随包文档。Inventory.swift 只在后台读取白名单元数据；桌面清单限 1 MiB / 512 个直接依赖，任务 JSON 限 8 MiB，目录遍历限 25 万条、48 层。Engine.swift 在环境模式写入前后复查，Overview.inventory 只随认证密文保存。LocalGuard.swift 只核对授权标记元数据并绑定用户确认，拒绝向新环境注入本机凭证；PathRepair.swift 在另行确认后以 RENAME_SWAP 交换简单补丁和原件。EnvironmentUI.swift 提供只读预检、原机和本机对照、重新核对、授权说明和修复预览。所有测试仅用合成数据。
 
 版本按 1.91、1.92、1.93 顺延。主窗口使用独立品牌侧栏，按真实系统按钮边界避让。MigrationArt.swift 的 Reel 将五个场景按轮洗牌，每段 4 秒，边界淡化 0.3 秒。应用和视频共用绘制函数。MotionView.swift 使用原生屏幕同步信号，目标刷新率 60 Hz 或更高；实际帧率取决于显示器、系统和负载。离屏绘制耗时与视频解码检查不代表前台持续帧率。
 
@@ -15,10 +17,13 @@ bash build.sh
 bash tests/run.sh
 bash tests/merge.sh
 bash tests/portable.sh
+bash tests/inventory.sh
+bash tests/guard.sh
+bash tests/repair.sh
 bash tests/views.sh
 bash tests/movie.sh
-# 可选：提供旧版源码目录，分别生成旧版样本再由 1.91 还原
-bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2 ../AgentPort-1.3 ../AgentPort-1.5 ../AgentPort-1.6 ../AgentPort-1.7 ../AgentPort-1.8 ../AgentPort-1.9
+# 可选：提供旧版源码目录，分别生成旧版样本再由 1.92 还原
+bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2 ../AgentPort-1.3 ../AgentPort-1.5 ../AgentPort-1.6 ../AgentPort-1.7 ../AgentPort-1.8 ../AgentPort-1.9 ../AgentPort-1.91
 ```
 
 构建生成双架构应用、临时签名和发布 ZIP。测试需 macOS 自带的 sandbox-exec，测试进程禁止网络、真实主目录数据读取和临时测试目录外的文件写入。测试会刻意尝试读取和追加项目中专门创建的边界探针，两次 Operation not permitted 属于预期。回归测试在临时目录内建立模拟主目录，以发布 ZIP 解压后的应用为复制样本，验证压缩、损坏检测、目录冲突、密码错误、切换故障回滚、链接、取消清理、进度单调性与签名。界面测试使用离屏 SwiftUI 组件，按窗口外观验证浅色和深色变化，不修改系统外观，渲染结果位于 build/previews。UI_TEST 只用于测试，发布版本不包含模拟主目录入口。
@@ -34,7 +39,7 @@ bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2 ../AgentPort-1.
 
 - `src/App.swift`：图形界面、应用运行检查、任务队列。`src/Engine.swift`：目录清单、排除项、文件树流。内置目标路径同时作为归档 ID；如需兼容旧包，请勿直接删除已有 ID。
 - `src/Transfer.swift`：备份后回读、复制同行应用；还原先解压至新暂存区，再在同卷逐目录切换，出错逆序回滚。并非支持断电恢复的原子多目录事务。
-- `src/Archive.swift`：自定义 `.aport` v1。固定头 `APORT001` + 32 字节随机盐。PBKDF2-HMAC-SHA256 600000 轮；密码先 NFC 再 UTF-8。明文流每 1 MiB 一帧，LZFSE 仅在压缩有效时使用。每帧前缀为明文长度及密文长度（各 UInt32 大端），随后是 AES-GCM 密文及 16 字节认证标签；AAD 为固定头、盐及帧前缀，nonce 为 4 个零字节加 UInt64 大端帧序号。必须以通过认证的空帧结束。归档内含长度前缀 JSON 元数据、递归条目、文件内容和汇总。没有密码恢复服务。
+- `src/Archive.swift`：1.92 写入固定头 `APORT002`，同时读取 `APORT001`。阻止旧版本忽略轻量包限制及授权保护。头后跟 32 字节随机盐。PBKDF2-HMAC-SHA256 600000 轮；密码先 NFC 再 UTF-8。明文流每 1 MiB 一帧，LZFSE 仅在压缩有效时使用。每帧前缀为明文长度及密文长度（各 UInt32 大端），随后是 AES-GCM 密文及 16 字节认证标签；AAD 为固定头、盐及帧前缀，nonce 为 4 个零字节加 UInt64 大端帧序号。必须以通过认证的空帧结束。归档内含长度前缀 JSON 元数据、递归条目、文件内容和汇总。没有密码恢复服务。
 
 ## 数据位置依据
 

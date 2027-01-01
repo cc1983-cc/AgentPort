@@ -12,7 +12,7 @@ for mode in PORTABLE_STANDARD PORTABLE_FORCE_ZIP64; do
   folder="$root/$mode"
   mkdir -p "$folder"/{home,tmp}
   swiftc -D"$mode" -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
-      src/{Archive,Engine,Versions,Portable}.swift tests/PortableChecks.swift -o "$folder/Checks"
+      src/{Archive,Engine,Versions,Portable,Inventory}.swift tests/PortableChecks.swift -o "$folder/Checks"
   echo "Checking $mode in $folder"
   (
     cd "$folder"

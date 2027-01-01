@@ -195,6 +195,9 @@ final class MergeLab {
                     let kind = st.st_mode & S_IFMT
                     if kind == S_IFLNK { skipped += 1; return }
                     let isDir = kind == S_IFDIR, name = key.components(separatedBy:"/").last!
+                    // Old archives may still contain environment files. Never
+                    // propose them as an active workspace merge.
+                    if project && [".env",".env.local",".credentials.yaml",".credentials.json","auth.json","oauth_creds.json","relay-device-credentials.json"].contains(name.lowercased()) {skipped += 1;return}
                     let lower = key.lowercased()
                     if key == schedulePath, !isDir, try tasks(file,src) { processed.files += 1; return }
                     let sessionDir = isDir && key.hasPrefix(".dsh/sessions/") && depth == 3 && ((try? fm.contentsOfDirectory(atPath:file.path)) ?? []).contains { $0.hasPrefix("session.") && ($0.hasSuffix(".jsonl") || $0.hasSuffix(".jsonl.zstd")) }

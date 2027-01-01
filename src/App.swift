@@ -8,7 +8,7 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
-let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.91"
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.92"
 
 struct AgentPortLogo: View {
     @Environment(\.colorScheme) private var scheme
@@ -108,6 +108,18 @@ final class Model: ObservableObject {
     @Published var inaccessible = [String]()
     @Published var audit = [String]()
     @Published var showAudit = false
+    @Published var preferredFlavor:BackupFlavor = .environment
+    @Published var inventory:DSHInventory?
+    @Published var showEnvironment = false
+    @Published var environmentPage = 0
+    @Published var policy:LocalPolicy?
+    @Published var consent = false
+    @Published var health:HealthReport?
+    @Published var restored:Overview?
+    @Published var repairReceipt:URL?
+    var supportsEnvironment:Bool { picked.contains { $0.id==".dsh" } }
+    var flavor:BackupFlavor { preferredFlavor == .environment && !supportsEnvironment ? .full : preferredFlavor }
+    func showReport(_ page:Int=0) {environmentPage=page;showEnvironment=true}
     var motionPhase:Double? {
         #if UI_TEST
         return phase
@@ -126,9 +138,9 @@ final class Model: ObservableObject {
         if step == 3 { return resultURL != nil }
         if restore {
             guard archive != nil && !pass.isEmpty else { return false }
-            return step == 0 ? !listing : (plan != nil && (comparison.risk == nil || acknowledged))
+            return step == 0 ? !listing : (plan != nil && policy != nil && (comparison.risk == nil || acknowledged) && (step != 2 || policy?.needsConsent != true || consent))
         }
-        return !picked.isEmpty && (step == 0 || (pass.count >= 8 && pass == repeatPass))
+        return !picked.isEmpty && (step == 0 || (pass.count >= 8 && pass == repeatPass)) && (step != 2 || flavor != .environment || inventory != nil)
     }
     func advance() {
         guard ready else { return }
@@ -137,19 +149,35 @@ final class Model: ObservableObject {
         case (_,3): if let resultURL { if restore { NSWorkspace.shared.open(resultURL) } else { NSWorkspace.shared.activateFileViewerSelecting([resultURL]) } }
         case (true,0), (_,2): start()
         case (false,1):
-            do { try validateDestination(picked,parent:parent,app:bundle); step = 2 }
+            do {
+                try validateDestination(picked,parent:parent,app:bundle)
+                if flavor == .environment { scanSource(review:true) }
+                else { inventory=nil;step=2 }
+            }
             catch { message = error.localizedDescription }
         default: step += 1
+        }
+    }
+    func scanSource(review:Bool) {
+        guard supportsEnvironment,job==nil else {return}
+        launchScan=false
+        let ids=picked.map(\.id)
+        perform("正在核对 DSH 环境") { [self] j in
+            let data=try DSHInventory.scan(home:home,ids:ids)
+            guard !j.cancel.isCancelled else {throw Failure("操作已取消。")}
+            return { self.inventory=data; if review {self.step=2} else {self.showReport()} }
         }
     }
     func back() {
         guard job == nil, step > 0 else { return }
         if step == 3 { reset(); return }
         step -= 1
+        consent=false
         if restore && step == 0 { clearReview() }
     }
     func clearReview() {
-        plan = nil; preview = []; comparison = []; acknowledged = false
+        plan = nil; preview = []; comparison = []; acknowledged = false; policy=nil;consent=false
+        inventory=nil;restored=nil;health=nil;repairReceipt=nil;showEnvironment=false
     }
     func recheck() {
         guard let plan else { return }
@@ -263,13 +291,15 @@ final class Model: ObservableObject {
                 let target = RestorePlan(home:home, file:file, report:report, tag:timestamp())
                 let list = try target.inspect(app:bundle)
                 let rows = ClientProbe(home:home).compare(report.overview)
-                return { self.plan = target; self.preview = list; self.comparison = rows; self.acknowledged = false; self.step = 1 }
+                let protection=try target.policy()
+                return { self.plan = target; self.preview = list; self.comparison = rows; self.acknowledged = false; self.step = 1
+                    self.policy=protection;self.consent=false;self.inventory=report.overview.inventory }
             }
         } else {
-            let sources = picked, folder = parent
+            let sources = picked, folder = parent, mode=flavor, snapshot=inventory
             do { try warning(sources.map(\.id)) } catch { message = error.localizedDescription; return }
             perform("正在准备备份") { [self] j in
-                let (kit, report) = try makeDelivery(sources,home:home,parent:folder,app:bundle,password:password,beforePublish:{
+                let (kit, report) = try makeDelivery(sources,home:home,parent:folder,app:bundle,password:password,flavor:mode,reviewedInventory:snapshot,beforePublish:{
                     try DispatchQueue.main.sync {
                         if j.cancel.isCancelled { throw Failure("操作已取消。") }
                         try warning(sources.map(\.id))
@@ -278,7 +308,8 @@ final class Model: ObservableObject {
                 return {
                     self.reset(); self.resultURL = kit; self.step = 3
                     self.reloadLibrary(folder)
-                    self.result = "已完成备份和完整性校验\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\nZIP 只含加密数据。换机时带上同目录的 AgentPort 和所需 ZIP；新机已有 1.8 或更高版本时只需复制 ZIP。\n\n" + kit.path
+                    self.inventory=report.overview.inventory
+                    self.result = "\(mode.name)已通过完整性校验\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\n请携带 AgentPort 1.92 和所需 ZIP，密码分开保管。授权与系统工具需单独核对。\n\n" + kit.path
                 }
             }
         }
@@ -286,20 +317,24 @@ final class Model: ObservableObject {
     private func confirm(_ target: RestorePlan) {
         let password = pass, ids = target.report.overview.ids
         let reviewed = comparison, locations = preview
+        guard let protection=policy, !protection.needsConsent || consent else {return}
         guard ClientProbe(home:home).compare(target.report.overview) == reviewed else {
             recheck(); step = 1; message = "本机客户端版本已变化，请重新核对。"; return
         }
         do {
             let current = try target.inspect(app:bundle)
+            let latest=try target.policy()
+            if protection != latest {policy=latest;consent=false;message="本机授权文件状态已变化，请重新核对。";return}
             if current != locations { preview = current; message = "还原位置的状态已改变，请重新核对新建及替换范围。"; return }
         } catch { message = error.localizedDescription; return }
         do { try warning(ids) } catch { message = error.localizedDescription; return }
         let alert = NSAlert(); alert.messageText = "确认替换预览中的数据？"
         alert.informativeText = (reviewed.risk.map { $0 + "\n\n" } ?? "") + "请确认备份来自你信任的设备，插件和任务可能运行代码。退出对应程序并停止命令行任务。将整目录替换，不合并；旧数据保留在主目录。"
+        if protection.needsConsent {alert.informativeText += "\n本机原有授权只留在旧副本中，新环境需重新授权。"}
         alert.addButton(withTitle:"取消"); alert.addButton(withTitle:"确认还原").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         perform("正在准备还原") { [self] j in
-            let copy = try target.run(password:password,app:bundle,beforeCommit:{
+            let copy = try target.run(password:password,reviewed:protection,app:bundle,beforeCommit:{
                 guard ClientProbe(home:home).compare(target.report.overview) == reviewed, try target.inspect(app:bundle) == locations else {
                     throw Failure("客户端版本或目标状态已变化，未替换数据。请返回上一步重新核对。")
                 }
@@ -308,10 +343,14 @@ final class Model: ObservableObject {
                     try warning(ids); self.committing = true; self.status = "正在切换目录，请勿退出"
                 }
             },progress:j.sink(self))
+            DispatchQueue.main.async {self.status="数据已写入，正在核对本机环境"}
+            let meta=target.report.overview
+            let health=HealthReport.inspect(meta,home:home)
             return {
                 self.reset(); self.resultURL = copy ?? home; self.step = 3
+                self.restored=meta;self.inventory=meta.inventory;self.health=health
                 self.audit=postflight(ids,home:home)
-                self.result = "已还原 \(target.report.stats.text)\n请检查工作区路径，并在需要时重新登录。\n\n" + (copy.map { "原数据保留在：\n"+$0.path } ?? "没有替换旧目录。") + (ids.contains(where: { $0.hasPrefix("extra:") }) ? "\n自选目录已存入主目录的 AgentPort 导入文件夹。" : "")
+                self.result = "已还原 \(target.report.stats.text)\n" + (protection.needsConsent ? "原授权留在旧副本中，需在官方客户端重新授权。" : "文件已写入，插件与授权尚未验证。") + "\n" + (copy.map { "原数据保留在：\n"+$0.path } ?? "没有替换旧目录。") + (ids.contains(where: { $0.hasPrefix("extra:") }) ? "\n自选目录已存入主目录的 AgentPort 导入文件夹。" : "")
                 self.detect()
             }
         }

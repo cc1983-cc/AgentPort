@@ -10,7 +10,11 @@ struct Failure: LocalizedError {
 let fm = FileManager.default
 let corrupt = Failure("密码不正确，或备份包已损坏、不完整。没有替换任何数据。")
 private let block = 1 << 20
-private let magic = Data("APORT001".utf8)
+// Older readers must not silently ignore light-mode or authorization guards.
+private let magic = Data("APORT002".utf8)
+func supportedArchiveHeader<T:Collection>(_ bytes:T) -> Bool where T.Element == UInt8 {
+    bytes.starts(with:magic) || bytes.starts(with:"APORT001".utf8)
+}
 private func number<T: FixedWidthInteger>(_ n: T) -> Data {
     withUnsafeBytes(of: n.bigEndian) { Data($0) }
 }
@@ -116,7 +120,7 @@ final class PackReader {
         length = Double(st.st_size)
         header = try Self.exact(stream, magic.count + 32)
         completed = header.count
-        guard header.starts(with: magic) else { throw Failure("请选择 AgentPort 生成的 .aport 备份包。") }
+        guard supportedArchiveHeader(header) else { throw Failure("请选择 AgentPort 生成的 .aport 备份包。") }
         secret = try key(password, Data(header.suffix(32)))
     }
     private func fill() throws {

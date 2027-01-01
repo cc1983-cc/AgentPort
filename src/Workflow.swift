@@ -19,14 +19,14 @@ struct PortContent: View {
         }.padding(.leading,traffic.right+22).padding(.trailing,25).frame(height:max(60,traffic.height+14))
     }
     private var steps: [String] {
-        m.restore ? ["我的备份", "核对客户端版本", "确认还原范围", "还原完成"] : ["选择备份内容", "设置位置与密码", "确认备份信息", "备份完成"]
+        m.restore ? ["我的备份", "核对客户端版本", "确认还原范围", "文件已还原"] : ["选择备份内容", "备份方式与密码", "确认备份信息", "备份完成"]
     }
     private var hints: [String] {
         m.restore ? ["选择文件并解锁", "检查兼容性", "查看新建与替换项", "检查迁移数据"] : ["选择本机应用", "保护迁移数据", "检查范围并打包", "拷贝到新设备"]
     }
     private var next: String {
         if m.step == 3 { return m.restore ? "打开文件夹" : "在访达中显示 ZIP" }
-        return (m.restore ? ["校验并预览", "下一步：还原范围", "开始还原"] : ["下一步：位置与密码", "下一步：确认信息", "开始备份"])[m.step]
+        return (m.restore ? ["校验并预览", "下一步：还原范围", "开始还原"] : ["下一步：方式与密码", m.flavor == .environment ? "检查环境并预览":"下一步：确认信息", "开始备份"])[m.step]
     }
     private var rail: some View {
         VStack(alignment:.leading,spacing:0) {
@@ -131,6 +131,7 @@ struct PortContent: View {
             }
             HStack {
                 if !m.inaccessible.isEmpty { Text("\(m.inaccessible.count) 处无法检查，请查看范围").foregroundStyle(caution) }
+                else if m.supportsEnvironment { Button {m.scanSource(review:false)} label:{Label("DSH 环境预检",systemImage:"list.bullet.clipboard")} }
                 else { Text(m.extras.isEmpty ? "其他位置的交付物可在备份范围中添加" : "另含 \(m.extras.count) 个附加目录").foregroundStyle(muted) }
                 Spacer()
                 Button { m.showPaths=true } label: { Label("备份范围与附加目录",systemImage:"slider.horizontal.3") }
@@ -138,7 +139,9 @@ struct PortContent: View {
         }
     }
     private var settings: some View {
-        VStack(alignment:.leading,spacing:14) {
+        VStack(alignment:.leading,spacing:11) {
+            FlavorPicker(m:m)
+            Divider()
             Label("保存位置",systemImage:"externaldrive").font(.headline)
             Button { m.selectFolder(extra:false) } label: {
                 HStack {
@@ -154,7 +157,7 @@ struct PortContent: View {
             let mismatch = !m.repeatPass.isEmpty && m.repeatPass != m.pass
             Text(mismatch ? "两次输入的密码不一致。" : "密码不会随包保存，遗忘后无法找回。请单独保管。") .foregroundColor(mismatch ? caution : muted).font(.system(size:12))
             Spacer(minLength:2)
-            note("备份包含所选的本地配置、插件、任务和会话，不含钥匙串及部分登录文件。")
+            Text("不收集钥匙串、已知独立凭证和 .env 文件。其他配置仍可能含敏感信息。").font(.system(size:12)).foregroundStyle(muted)
         }
     }
     private func versionLine(_ name:String,_ from:String,_ to:String,_ status:String,_ color:Color) -> some View {
@@ -192,17 +195,25 @@ struct PortContent: View {
         }
     }
     private var review: some View {
-        VStack(alignment:.leading,spacing:14) {
+        VStack(alignment:.leading,spacing:11) {
             if let plan = m.plan {
-                Text(plan.report.overview.date.formatted(date:.abbreviated,time:.shortened) + "  ·  " + plan.report.stats.text + "  ·  跳过 \(plan.report.stats.skipped) 项").foregroundStyle(muted)
-                if let risk = m.comparison.risk { note(risk,warning:true) }
+                let mode=plan.report.overview.flavor?.name ?? "旧版备份"
+                Text(mode+"  ·  "+plan.report.overview.date.formatted(date:.abbreviated,time:.shortened) + "  ·  " + plan.report.stats.text + "  ·  跳过 \(plan.report.stats.skipped) 项").font(.system(size:12)).foregroundStyle(muted)
+                if let risk = m.comparison.risk { Text(risk).font(.system(size:12)).foregroundStyle(caution) }
             } else {
                 Label(m.parent.path,systemImage:"folder").lineLimit(1).truncationMode(.middle).help(m.parent.path)
-                Text(backupName(m.picked)).lineLimit(1).truncationMode(.middle).foregroundStyle(accent).help("示例名称，实际以开始时间为准")
+                Text(backupName(m.picked,flavor:m.flavor)).lineLimit(1).truncationMode(.middle).foregroundStyle(accent).help("示例名称，实际以开始时间为准")
                 Text("已选 \(m.selected.count) 款  ·  \(m.picked.count) 处数据  ·  已设置加密密码" + (m.inaccessible.isEmpty ? "" : "  ·  \(m.inaccessible.count) 处无法检查，未纳入")).foregroundStyle(m.inaccessible.isEmpty ? muted:caution)
             }
+            if m.inventory != nil {ReportBanner(m:m)}
+            if m.restore && m.policy?.needsConsent==true {
+                VStack(alignment:.leading,spacing:7) {
+                    Text("本机授权可能受影响 · 如需保持原登录，请改用选择合并").font(.headline).foregroundStyle(caution)
+                    Toggle("我同意原授权仅留在还原前副本中，迁入后重新授权",isOn:$m.consent).toggleStyle(.checkbox)
+                }.padding(12).frame(maxWidth:.infinity,alignment:.leading).enamel(.alert)
+            }
             Divider()
-            let lines = m.restore ? m.preview : m.picked.map { $0.url.path }
+            let lines = m.restore ? (m.policy?.lines ?? []) + m.preview : m.picked.map { $0.url.path }
             ScrollView {
                 VStack(alignment:.leading,spacing:13) {
                     ForEach(lines.indices,id:\.self) { i in
@@ -211,7 +222,7 @@ struct PortContent: View {
                     }
                 }
             }
-            note(m.restore ? "请退出相关工具和命令行任务。已有目录将整体替换，不合并；旧数据保留在主目录。配置中的绝对路径可能需要手动修改。" : "为避免会话与数据库不同步，请先保存工作，按 ⌘Q 退出所选应用并停止后台任务。备份后会自动回读校验。")
+            note(m.restore ? "请退出客户端、停止后台任务。整目录替换，不合并；原件保留在主目录，未加密。只还原可信来源。" : "请保存工作并按 ⌘Q 退出所选应用，停止后台任务。备份会自动回读校验，独立凭证请另行授权。")
         }
     }
     private var completed: some View {
@@ -219,6 +230,7 @@ struct PortContent: View {
             Spacer()
             Tile(icon:"checkmark.seal.fill",style:.sun,size:68)
             ScrollView { Text(m.result).multilineTextAlignment(.center).lineSpacing(6).textSelection(.enabled).frame(maxWidth:.infinity) }.frame(maxHeight:230)
+            if m.inventory != nil || m.restored?.ids.contains(".dsh")==true {ReportBanner(m:m)}
             if m.restore { AuditButton(m:m) }
             else { Button("在备份库中查看") { m.openLibrary(prefer:m.resultURL) }.buttonStyle(SmallButton()) }
             Spacer()
@@ -273,6 +285,7 @@ struct PortContent: View {
             NSApp.windows.first(where: { $0.title == "AgentPort" })?.standardWindowButton(.closeButton)?.isEnabled = !busy
         }
         .sheet(isPresented:$m.showPaths) { ScopeView(m:m) }
+        .sheet(isPresented:$m.showEnvironment) { EnvironmentSheet(m:m) }
         .sheet(isPresented:$m.showLibrary) { MergeLibrary(m:m) }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
             if m.job==nil && !m.listing && ((m.restore && m.step==0) || m.showLibrary) { m.reloadLibrary() }

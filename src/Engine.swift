@@ -74,12 +74,28 @@ func discover(_ home: URL, onError:(String)->Void = {_ in}) -> [Source] {
         return Source(id: path, url: url)
     }}
 }
+enum BackupFlavor:String,Codable,CaseIterable {
+    case light, full, environment
+    var name:String { switch self { case .light:return "轻量备份"; case .full:return "完整备份"; case .environment:return "环境迁移" } }
+    var hint:String { switch self {
+    case .light:return "不含 node_modules、.venv 和常用缓存。仅还原到空白位置，已有数据请用合并。"
+    case .full:return "包含所选目录中的插件与本地依赖，不另建环境清单。系统工具和登录授权需单独处理。"
+    case .environment:return "完整备份 + DSH 桌面插件与依赖清单。还原后自动对比，授权须在官方客户端处理。"
+    } }
+}
 struct Overview: Codable, Equatable {
     let ids: [String], date: Date, origin: String
     // nil means an older archive; an empty map means no matching metadata was found.
     var clients: [String:ClientVersion]? = nil
+    var flavor:BackupFlavor? = nil
+    var inventory:DSHInventory? = nil
     func validate() throws {
         guard !ids.isEmpty, ids.count <= 128, Set(ids).count == ids.count else { throw corrupt }
+        guard (flavor == .environment) == (inventory != nil) else { throw corrupt }
+        if let inventory {
+            guard ids.contains(".dsh") else {throw corrupt}
+            try inventory.validate(ids:ids)
+        }
         if let clients {
             let allowed = Set(ids.compactMap(clientID))
             guard clients.allSatisfy({ allowed.contains($0.key) && $0.value.valid }) else { throw corrupt }
@@ -115,8 +131,13 @@ private extension Stats {
 }
 
 private let ignored: Set<String> = ["Cookies", "Cookies-journal", "Login Data", "Login Data-journal", "SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort", "lockfile", ".DS_Store", ".credentials.yaml", ".credentials.json", "relay-device-credentials.json", "auth.json", "oauth_creds.json", "keyblob", "login-device-nonce"]
-private func excluded(_ root: String, _ name: String, _ depth: Int) -> Bool {
-    if ignored.contains(name) && (catalog[root]?.id != "projects" && catalog[root] != nil || name != "lockfile") { return true }
+private let foldedIgnore = Set(ignored.map { $0.lowercased() })
+private let lightOmissions:Set<String> = ["node_modules",".venv","__pycache__",".cache","GPUCache","Code Cache"]
+private func excluded(_ root: String, _ name: String, _ depth: Int, _ flavor:BackupFlavor) -> Bool {
+    let folded=name.lowercased()
+    if foldedIgnore.contains(folded) && (catalog[root]?.id != "projects" && catalog[root] != nil || folded != "lockfile") { return true }
+    if folded == ".env" || folded == ".env.local" {return true}
+    if flavor == .light && lightOmissions.contains(name) { return true }
     if root == ".workbuddy" && depth == 1 && ["auth", "security", "machine-id"].contains(name) { return true }
     if name.hasSuffix(".aport") || name == "AgentPort.app" || (name.hasPrefix("AgentPort 1.") && name.hasSuffix(".app")) || (name.hasPrefix("AgentPort_备份_") && name.hasSuffix(".zip")) { return true }
     return false
@@ -133,11 +154,19 @@ func checkSources(_ inputs: [Source], output: URL) throws {
     }
 }
 
-func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludingApp:URL?=nil, progress: ProgressSink) throws -> Report {
+func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludingApp:URL?=nil, flavor:BackupFlavor = .full, reviewedInventory:DSHInventory?=nil, progress: ProgressSink) throws -> Report {
     try checkSources(inputs, output: output.deletingLastPathComponent())
     let activeApp=try excludingApp.flatMap { try info($0.resolvingSymlinksInPath()) }
     let ids = inputs.map(\.id)
-    let meta = Overview(ids:ids, date:Date(), origin:home.path, clients:ClientProbe(home:home).snapshot(ids))
+    let inventoryChanged=Failure("DSH 环境与预览不一致，请返回上一步重新扫描后再备份。")
+    var inventory:DSHInventory?
+    if flavor == .environment {
+        guard ids.contains(".dsh"), inputs.allSatisfy({ catalog[$0.id] == nil || $0.url.path == home.child($0.id).path }) else {throw Failure("环境迁移需要选中 DSH 默认数据目录。")}
+        try progress(TransferUpdate(.scan,"核对 DSH 环境",Stats(),nil,0))
+        inventory = try DSHInventory.scan(home:home,ids:ids)
+        if let reviewedInventory,inventory != reviewedInventory {throw inventoryChanged}
+    }
+    let meta = Overview(ids:ids, date:Date(), origin:home.path, clients:ClientProbe(home:home).snapshot(ids),flavor:flavor,inventory:inventory)
     try meta.validate()
     var stats = Stats()
     var total = Stats(), rootIndex = 0
@@ -172,7 +201,7 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludin
         if kind == S_IFDIR {
             try writer?.record(Entry(kind: "d", name: name, modified: date))
             for item in try fm.contentsOfDirectory(atPath: url.path) {
-                if excluded(root, item, depth+1) { stats.skipped += 1; continue }
+                if excluded(root, item, depth+1, flavor) { stats.skipped += 1; continue }
                 try autoreleasepool { try visit(url.child(item), root: root, depth: depth+1) }
             }
             guard let after = try info(url), Mark(st) == Mark(after) else { throw Failure("目录正在变化：\(url.path)。请停止写入后重试。") }
@@ -225,6 +254,7 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludin
     try w.record(meta)
     for src in inputs { try visit(src.url, root: src.id, depth: 0) }
     guard scanned.isEmpty, stats == total else { throw Failure("扫描后文件数量或大小发生变化，请退出相关程序后重试。") }
+    if let inventory, try DSHInventory.scan(home:home,ids:ids) != inventory {throw inventoryChanged}
     try progress(TransferUpdate(.pack, "正在写入最后一块数据", stats, total, 0.75))
     try w.record(stats); try w.finish(); complete = true
     return Report(overview: meta, stats: stats)
