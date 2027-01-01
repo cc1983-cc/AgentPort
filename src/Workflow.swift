@@ -7,7 +7,17 @@ struct Root: View {
 }
 struct PortContent: View {
     @ObservedObject var m: Model
-    @Environment(\.chromeInset) private var chromeInset
+    @Environment(\.traffic) private var traffic
+    private var titleStrip:some View {
+        HStack(spacing:11) {
+            Capsule().fill(muted.opacity(0.3)).frame(width:1,height:15)
+            AgentPortLogo(width:119).chromeLogo()
+            Text(appVersion).font(.system(size:10,weight:.bold,design:.rounded)).foregroundStyle(muted)
+            Spacer()
+            Label("离线处理  ·  AES-256",systemImage:"lock.shield.fill").font(.system(size:11,weight:.medium)).foregroundStyle(muted)
+        }.padding(.leading,traffic.right+14).padding(.trailing,24)
+            .frame(height:26).padding(.top,max(0,traffic.center-13)).frame(height:traffic.height,alignment:.top)
+    }
     private var steps: [String] {
         m.restore ? ["我的备份", "核对客户端版本", "确认还原范围", "还原完成"] : ["选择备份内容", "设置位置与密码", "确认备份信息", "备份完成"]
     }
@@ -20,16 +30,8 @@ struct PortContent: View {
     }
     private var rail: some View {
         VStack(alignment:.leading,spacing:0) {
-            VStack(alignment:.leading,spacing:9) {
-                AgentPortLogo(width:184).chromeLogo().frame(maxWidth:.infinity)
-                HStack {
-                    Text("智能体迁移助手").font(.system(size:12)).foregroundStyle(muted)
-                    Spacer()
-                    Text(appVersion).versionTag()
-                }
-            }
-            Divider().padding(.vertical,13)
-            Label(m.restore ? "还原到这台 Mac" : "从这台 Mac 备份",systemImage:"laptopcomputer").font(.system(size:12,weight:.semibold)).foregroundStyle(accent).padding(.bottom,14)
+            Label(m.restore ? "还原到这台 Mac" : "从这台 Mac 备份",systemImage:"laptopcomputer").font(.system(size:16,weight:.bold)).foregroundStyle(ink)
+            Divider().padding(.vertical,18)
             ForEach(0..<4,id:\.self) { i in
                 let active = m.step == i, done = i < m.step || m.step == 3
                 HStack(spacing:13) {
@@ -42,19 +44,12 @@ struct PortContent: View {
                 if i < 3 { Capsule().fill(accent.opacity(done ? 0.68 : 0.20)).frame(width:3,height:23).padding(.leading,14.5).padding(.vertical,5) }
             }
             Spacer()
-            Label("离线处理  ·  AES-256",systemImage:"lock.shield.fill").foregroundStyle(muted).font(.system(size:12,weight:.medium))
             Button { NSWorkspace.shared.open(bundle.child("Contents/Resources/使用说明.txt")) } label: {
                 Label("使用说明",systemImage:"questionmark.circle")
             }.buttonStyle(.plain).foregroundStyle(accent).padding(.top,13)
-        }.padding(.horizontal,23).padding(.top,13).padding(.bottom,132).frame(width:236,alignment:.leading)
-            .overlay(alignment:.bottom) {
-                #if UI_TEST
-                Harbor(previewPhase:m.phase).frame(height:122)
-                #else
-                Harbor().frame(height:122)
-                #endif
-            }
-            .enamel(.rail,24,4).chromePanel().padding(.top,chromeInset+4-12)
+        }.padding(.horizontal,22).padding(.top,27).padding(.bottom,184).frame(width:236,alignment:.leading)
+            .overlay(alignment:.bottom) { MotionDeck(m:m) }
+            .enamel(.rail,24,4).chromePanel()
     }
     private func mode(_ restore: Bool) -> some View {
         let on = m.restore == restore
@@ -240,10 +235,12 @@ struct PortContent: View {
     var body: some View {
         ZStack {
             PortBackground()
-            if m.merging { MergeWizard(m:m,flow:m.flow).padding(.horizontal,13).padding(.top,chromeInset+4).padding(.bottom,17) } else {
+            VStack(spacing:0) {
+            titleStrip
+            if m.merging { MergeWizard(m:m,flow:m.flow).padding(.horizontal,13).padding(.bottom,17) } else {
             HStack(spacing:13) {
                 rail
-                VStack(alignment:.leading,spacing:16) {
+                VStack(alignment:.leading,spacing:13) {
                     header
                     Divider()
                     VStack(alignment:.leading,spacing:0) {
@@ -256,8 +253,9 @@ struct PortContent: View {
                     }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
                     Divider()
                     controls
-                }.padding(.horizontal,26).padding(.vertical,24).enamel(.panel,24,4)
-            }.padding(.horizontal,13).padding(.top,12).padding(.bottom,17).disabled(m.job != nil)
+                }.padding(.horizontal,26).padding(.vertical,20).enamel(.panel,24,4)
+            }.padding(.horizontal,13).padding(.bottom,17).disabled(m.job != nil)
+            }
             }
             if let job = m.job {
                 Color.black.opacity(0.42).ignoresSafeArea()

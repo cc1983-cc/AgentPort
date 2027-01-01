@@ -39,13 +39,13 @@ func companionURL(for app:URL, in parent:URL) throws -> URL {
     let origin = app.deletingLastPathComponent().resolvingSymlinksInPath()
     if let a=try info(origin),let b=try info(parent.resolvingSymlinksInPath()),a.st_dev == b.st_dev,a.st_ino == b.st_ino { return app }
     var vacant:URL?
-    for name in ["AgentPort.app","AgentPort 1.8.app"] {
+    for name in ["AgentPort.app","AgentPort 1.9.app"] {
         let dest=parent.child(name)
         if let st=try info(dest) {
             if st.st_mode & S_IFMT == S_IFDIR, (try? sameBundle(app,dest)) == true { return dest }
         } else if vacant == nil { vacant=dest }
     }
-    guard let vacant else { throw Failure("目标目录的 AgentPort.app 和 AgentPort 1.8.app 均被占用。为避免覆盖已有应用，请另选文件夹。") }
+    guard let vacant else { throw Failure("目标目录的 AgentPort.app 和 AgentPort 1.9.app 均被占用。为避免覆盖已有应用，请另选文件夹。") }
     return vacant
 }
 

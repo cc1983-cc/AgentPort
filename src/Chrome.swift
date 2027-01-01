@@ -1,8 +1,7 @@
 import SwiftUI
 import AppKit
 
-// Full-size content windows still have real titlebar controls. Reserve only the
-// corner above the brand, measured from the window's top edge in logical points.
+// Real traffic lights share the brand strip. Measure both axes in window points.
 @MainActor func chromeRects(_ window:NSWindow) -> [NSRect] {
     let buttons:[NSWindow.ButtonType] = [.closeButton,.miniaturizeButton,.zoomButton]
     return buttons.compactMap { kind in
@@ -13,9 +12,10 @@ import AppKit
     }
 }
 
-private struct ChromeKey:EnvironmentKey { static let defaultValue:CGFloat=34 }
+struct ChromeBounds:Equatable { var right:CGFloat=72; var center:CGFloat=17; var height:CGFloat=40 }
+private struct ChromeKey:EnvironmentKey { static let defaultValue=ChromeBounds() }
 extension EnvironmentValues {
-    var chromeInset:CGFloat {
+    var traffic:ChromeBounds {
         get {self[ChromeKey.self]}
         set {self[ChromeKey.self]=newValue}
     }
@@ -40,8 +40,9 @@ private struct ChromeReader:NSViewRepresentable {
         @objc private func refresh() {
             DispatchQueue.main.async { [weak self] in
                 guard let self, let window=self.window, let clearance=self.clearance,
-                      let bottom=chromeRects(window).map(\.maxY).max(),bottom>0,bottom<window.frame.height/2 else {return}
-                let value=max(30,ceil(bottom)+5)
+                      let first=chromeRects(window).first,first.midY>0,first.midY<window.frame.height/2 else {return}
+                let right=chromeRects(window).map(\.maxX).max() ?? 72
+                let value=ChromeBounds(right:ceil(right),center:first.midY,height:max(39,ceil(first.midY+22)))
                 if clearance.inset != value {clearance.inset=value}
             }
         }
@@ -52,7 +53,7 @@ private struct ChromeReader:NSViewRepresentable {
 struct WindowClearance:ViewModifier {
     @StateObject private var clearance=Clearance()
     func body(content:Content) -> some View {
-        content.environment(\.chromeInset,clearance.inset)
+        content.environment(\.traffic,clearance.inset)
             .background(ChromeReader(clearance:clearance).allowsHitTesting(false))
     }
 }

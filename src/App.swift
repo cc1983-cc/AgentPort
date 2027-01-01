@@ -8,7 +8,7 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
-let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8"
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.9"
 
 struct AgentPortLogo: View {
     @Environment(\.colorScheme) private var scheme
@@ -108,6 +108,15 @@ final class Model: ObservableObject {
     @Published var inaccessible = [String]()
     @Published var audit = [String]()
     @Published var showAudit = false
+    @Published var illustration:MigrationMode?
+    var motionMode:MigrationMode { illustration ?? (restore ? .restore : step==0 ? .direct : .backup) }
+    var motionPhase:Double? {
+        #if UI_TEST
+        return phase
+        #else
+        return job == nil ? nil : 0.42
+        #endif
+    }
     #if UI_TEST
     @Published var phase:Double? = 0.44
     #endif
@@ -270,7 +279,7 @@ final class Model: ObservableObject {
                 return {
                     self.reset(); self.resultURL = kit; self.step = 3
                     self.reloadLibrary(folder)
-                    self.result = "已完成备份和完整性校验\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\nZIP 只含加密数据。换机时带上同目录的 AgentPort 1.8 和所需 ZIP；新机已有 1.8 时只需复制 ZIP。\n\n" + kit.path
+                    self.result = "已完成备份和完整性校验\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\nZIP 只含加密数据。换机时带上同目录的 AgentPort 和所需 ZIP；新机已有 1.8 或更高版本时只需复制 ZIP。\n\n" + kit.path
                 }
             }
         }

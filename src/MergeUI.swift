@@ -127,10 +127,8 @@ struct MergeWizard:View {
     private var header:some View {
         VStack(spacing:11) {
             HStack(spacing:10) {
-                AgentPortLogo(width:170).chromeLogo().frame(height:40)
-                Divider().frame(height:23).padding(.horizontal,6)
+                Image(systemName:"square.stack.3d.up.fill").font(.system(size:20)).foregroundStyle(accent)
                 Text("选择迁移与合并").font(.system(size:20,weight:.semibold))
-                Text("离线 · \(appVersion)").versionTag()
                 Spacer()
                 Button { flow.reset(); m.merging=false; if m.restore { m.openLibrary() } } label: { Label(page == 4 ? "返回首页" : "退出合并",systemImage:"xmark.circle") }.buttonStyle(SmallButton())
             }
@@ -166,7 +164,7 @@ struct MergeWizard:View {
             Divider()
             HStack { Text("已校验来源  ·  \(flow.sources.count)").font(.headline); Spacer();Text("自动与这台 Mac 的现有数据对比").foregroundStyle(muted) }
             if flow.sources.isEmpty {
-                Spacer(); VStack(spacing:14) { Tile(icon:"square.stack.3d.up.fill",style:.sun,size:54);Text("逐个添加旧设备的备份，每个包可使用不同密码").foregroundStyle(muted) }.frame(maxWidth:.infinity); Spacer()
+                Spacer(); VStack(spacing:6) { MotionView(mode:.merge,previewPhase:m.motionPhase).frame(width:236,height:105);Text("逐个添加旧设备的备份，每个包可使用不同密码").foregroundStyle(muted) }.frame(maxWidth:.infinity); Spacer()
             } else {
                 ScrollView {
                     VStack(spacing:8) {

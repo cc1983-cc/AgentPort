@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-import ImageIO
+
 
 // Offscreen component test; never order a window on screen or change the OS theme.
 @main struct ViewTests {
@@ -34,8 +34,8 @@ import ImageIO
         let app = NSApplication.shared
         app.applicationIconImage = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort.icns"))
         guard app.applicationIconImage?.isValid == true, AgentPortLogo.light?.isValid == true, AgentPortLogo.dark?.isValid == true,
-              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.8" else { throw Failure("missing icon, wordmark or version") }
-        print("PASS release 1.8 icon and both wordmarks decode")
+              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.9" else { throw Failure("missing icon, wordmark or version") }
+        print("PASS release 1.9 icon and both wordmarks decode")
         let model = Model()
         func waitForList(_ m:Model) throws {
             let until=Date(timeIntervalSinceNow:5)
@@ -71,8 +71,11 @@ import ImageIO
         try checkChrome(window,root:root,label:"chrome-main")
         guard window.titleVisibility == .hidden, window.tabbingMode == .disallowed, window.titlebarAppearsTransparent, window.standardWindowButton(.closeButton) != nil, window.frame.size==rect.size, view.safeAreaInsets.top==0 else { throw Failure("native window chrome") }
         print("PASS hidden title, tabs off, standard close button present")
-        model.phase=0.87
+        model.phase=0.28;model.illustration = .merge
         let dark = try draw("dark",.darkAqua)
+        try checkChrome(window,root:root,label:"chrome-dark")
+        guard model.motionMode == .merge,model.selected.count==4,!model.merging else {throw Failure("preview changed workflow")}
+        model.illustration=nil
         guard light > 0.75, dark >= 0, dark < 0.45 else { throw Failure("appearance did not follow host") }
         print("PASS same SwiftUI view responds to light and dark host appearance")
         let groups=model.groups
@@ -128,7 +131,7 @@ import ImageIO
         guard launched.restore,launched.backups.count==3, launched.archive==launched.backups.first?.file,
               launched.backups.last?.format=="旧版 ZIP",launched.backups.last?.timestamp.contains("2025-12-31")==true,
               launched.backups.first(where:{$0.file.path==renamed.path})?.title=="WorkBuddy · 含工作区" else {throw Failure("multi startup: \(launched.backups)")}
-        print("PASS multiple backups sorted on launch, 1.7, renamed 1.8, no ordinary ZIP, hidden file or symlink")
+        print("PASS multiple backups sorted on launch, 1.7, renamed 1.9, no ordinary ZIP, hidden file or symlink")
         model.openLibrary(prefer:first);try waitForList(model)
         guard model.archive?.path==first.path else {throw Failure("reveal saved backup")}
         _ = try draw("restore-dark",.darkAqua)
@@ -166,7 +169,7 @@ import ImageIO
         guard model.step == 0 && model.plan == nil && !model.acknowledged else { throw Failure("stale plan") }
         print("PASS verified archive, risk gate, recheck, restore targets, changed installation and back navigation")
         model.reset(); model.restore = false; model.step = 3
-        model.resultURL = sample; model.result = "已完成备份和完整性校验\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\nZIP 只含加密数据。换机时带上同目录的 AgentPort 1.8 和所需 ZIP；新机已有 1.8 时只需复制 ZIP。\n\n"+sample.lastPathComponent
+        model.resultURL = sample; model.result = "已完成备份和完整性校验\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\nZIP 只含加密数据。换机时带上同目录的 AgentPort 1.9 和所需 ZIP；新机已有 1.9 时只需复制 ZIP。\n\n"+sample.lastPathComponent
         _ = try draw("complete-dark",.darkAqua)
         model.back()
         guard model.step == 0 && model.pass.isEmpty && model.resultURL == nil else { throw Failure("incomplete reset") }
@@ -228,23 +231,23 @@ import ImageIO
         flow.reset();model.merging=false
         print("PASS two passwords, smart selection, search, required conflict decisions, preview, approval and back navigation")
         print("PASS 24 offscreen views; no system appearance changes")
-        let target=root.child("migration.gif")
-        guard let gif=CGImageDestinationCreateWithURL(target as CFURL,"com.compuserve.gif" as CFString,50,nil) else {throw Failure("GIF creation")}
-        CGImageDestinationSetProperties(gif,[kCGImagePropertyGIFDictionary:[kCGImagePropertyGIFLoopCount:0]] as CFDictionary)
-        let frameRect=NSRect(x:0,y:0,width:236,height:122)
-        let renderer=NSWindow(contentRect:frameRect,styleMask:.borderless,backing:.buffered,defer:false)
-        renderer.appearance=NSAppearance(named:.darkAqua)
-        func scene(_ t:Double) -> some View { Harbor(previewPhase:t).frame(width:236,height:122).background(adaptive(0x96E4D8,0x15464E)) }
-        let host=NSHostingView(rootView:scene(0));renderer.contentView=host
-        var frames=Set<Data>()
-        for i in 0..<50 {
-            host.rootView=scene(Double(i)/50);RunLoop.main.run(until:Date(timeIntervalSinceNow:0.045));host.layoutSubtreeIfNeeded()
-            guard let rep=host.bitmapImageRepForCachingDisplay(in:frameRect) else {throw Failure("frame")}
-            host.cacheDisplay(in:frameRect,to:rep)
-            guard let img=rep.cgImage,let png=rep.representation(using:.png,properties:[:]) else {throw Failure("image")}
-            frames.insert(png);CGImageDestinationAddImage(gif,img,[kCGImagePropertyGIFDictionary:[kCGImagePropertyGIFDelayTime:0.08]] as CFDictionary)
+        let bitmap=CGContext(data:nil,width:472,height:210,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let bounds=CGRect(x:0,y:0,width:472,height:210)
+        bitmap.translateBy(x:0,y:210);bitmap.scaleBy(x:1,y:-1)
+        var times=[Double]()
+        for mode in MigrationMode.allCases {
+            var unique=Set<Data>()
+            for i in 0..<240 {
+                bitmap.clear(bounds)
+                let start=ProcessInfo.processInfo.systemUptime
+                paintMigration(bitmap,size:bounds.size,mode:mode,phase:Double(i)/240,dark:true)
+                bitmap.flush()
+                times.append((ProcessInfo.processInfo.systemUptime-start)*1000)
+                unique.insert(Data(bytes:bitmap.data!,count:bitmap.bytesPerRow*bitmap.height))
+            }
+            guard unique.count>=230 else {throw Failure("not enough animation samples")}
+            print("PASS animation",mode.title,unique.count,"distinct samples of 240")
         }
-        guard frames.count>30, CGImageDestinationFinalize(gif) else {throw Failure("static animation")}
-        print("PASS transfer animation: 50 samples,",frames.count,"different frames")
+        times.sort();print("BENCH 472x210 offscreen 1200 frames median_ms",times[600],"p95_ms",times[1140],"max_ms",times.last!)
     }
 }

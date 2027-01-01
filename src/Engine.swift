@@ -118,7 +118,7 @@ private let ignored: Set<String> = ["Cookies", "Cookies-journal", "Login Data", 
 private func excluded(_ root: String, _ name: String, _ depth: Int) -> Bool {
     if ignored.contains(name) && (catalog[root]?.id != "projects" && catalog[root] != nil || name != "lockfile") { return true }
     if root == ".workbuddy" && depth == 1 && ["auth", "security", "machine-id"].contains(name) { return true }
-    if name.hasSuffix(".aport") || name == "AgentPort.app" || name == "AgentPort 1.8.app" || (name.hasPrefix("AgentPort_备份_") && name.hasSuffix(".zip")) { return true }
+    if name.hasSuffix(".aport") || name == "AgentPort.app" || name == "AgentPort 1.8.app" || name == "AgentPort 1.9.app" || (name.hasPrefix("AgentPort_备份_") && name.hasSuffix(".zip")) { return true }
     return false
 }
 
