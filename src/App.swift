@@ -8,7 +8,7 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
-let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.93"
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.94"
 
 struct AgentPortLogo: View {
     @Environment(\.colorScheme) private var scheme
@@ -48,6 +48,7 @@ func warning(_ ids: [String]) throws {
 }
 
 final class Job {
+    var clock=TransferClock()
     let cancel = Progress(totalUnitCount: 1)
     var last: TimeInterval = 0
     var phase: TransferUpdate.Phase?
@@ -55,10 +56,11 @@ final class Job {
         { [self] update in
             if cancel.isCancelled { throw Failure("操作已取消。") }
             let now = ProcessInfo.processInfo.systemUptime
-            if now - last > 0.10 || phase != update.phase {
+            if now - last > 0.065 || phase != update.phase || update.label=="试还原 · 清理本机暂存" {
                 last = now; phase = update.phase
                 DispatchQueue.main.async {
                     guard model.job === self else { return }
+                    self.clock.observe(update,at:now)
                     model.status = update.phase.rawValue; model.update = update
                 }
             }
@@ -88,10 +90,12 @@ final class Model: ObservableObject {
     @Published var backups = [BackupItem]()
     @Published var listing = false
     @Published var libraryError = ""
+    @Published var checkedArchive:URL?
+    @Published var checkSummary=""
     @Published var showLibrary = false
     private var generation=UUID()
     private var launchScan=true
-    @Published var pass = ""
+    @Published var pass = "" {didSet {if oldValue != pass {checkedArchive=nil;checkSummary=""}}}
     @Published var repeatPass = ""
     @Published var plan: RestorePlan?
     @Published var preview = [String]()
@@ -127,7 +131,7 @@ final class Model: ObservableObject {
         #if UI_TEST
         return phase
         #else
-        return job == nil ? nil : 0.42
+        return nil
         #endif
     }
     #if UI_TEST
@@ -196,7 +200,17 @@ final class Model: ObservableObject {
         reloadLibrary()
     }
     func choose(_ file:URL?) {
+        checkedArchive=nil;checkSummary=""
         pass=""; repeatPass=""; clearReview(); archive=file
+    }
+    func verifyOnly() {
+        guard job==nil,let file=archive,!pass.isEmpty else {return}
+        let secret=pass
+        checkedArchive=nil;checkSummary=""
+        perform("只校验，不还原") { [self] job in
+            let result=try readDelivery(file,home:home,password:secret,progress:job.sink(self))
+            return { self.checkedArchive=file;self.checkSummary="校验通过 · "+result.stats.text+" · 未写入客户端" }
+        }
     }
     func reloadLibrary(_ folder:URL?=nil, prefer:URL?=nil) {
         let token=UUID();generation=token
@@ -320,7 +334,7 @@ final class Model: ObservableObject {
                     self.reset(); self.resultURL = kit; self.step = 3
                     self.reloadLibrary(folder)
                     self.inventory=report.overview.inventory
-                    self.result = "备份已通过回读校验\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\n请携带 AgentPort 1.93 和所需 ZIP，密码分开保管。登录和授权需单独核对。\n\n" + kit.path
+                    self.result = "已从最终 ZIP 试还原并校验通过\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\n请携带 AgentPort 1.94 和所需 ZIP，密码分开保管。登录和授权需单独核对。\n\n" + kit.path
                 }
             }
         }
@@ -379,7 +393,7 @@ struct TransferCard: View {
     private func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file) }
     private var counts: String {
         guard let u = m.update else { return "正在准备数据" }
-        if let total = u.total { return "\(u.stats.files) / \(total.files) 个文件" }
+        if let total = u.total { return total.files>0 ? "\(u.stats.files) / \(total.files) 个文件" : "ZIP 数据流" }
         return "\(u.stats.files) 个文件"
     }
     private var amount: String {
@@ -397,8 +411,14 @@ struct TransferCard: View {
         }
     }
     var body: some View {
-        let fraction = m.update?.fraction ?? 0
-        VStack(alignment:.leading,spacing:16) {
+        TimelineView(.periodic(from:.now,by:1.0/30)) { _ in
+            let state=job.clock.display(at:ProcessInfo.processInfo.systemUptime)
+            content(fraction:state.fraction,eta:state.eta)
+        }
+    }
+    private func content(fraction:Double,eta:String) -> some View {
+        let percent=Int(fraction*100)
+        return VStack(alignment:.leading,spacing:16) {
             HStack(spacing:12) {
                 Tile(icon:icon,style:.sun,size:46)
                 VStack(alignment:.leading,spacing:4) {
@@ -406,7 +426,10 @@ struct TransferCard: View {
                     Text(m.update?.label ?? "请稍候").foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
-                Text("\(m.update?.percent ?? 0)%").font(.system(size:28,weight:.bold,design:.rounded)).monospacedDigit().foregroundStyle(accent)
+                VStack(alignment:.trailing,spacing:3) {
+                    Text("\(percent)%").font(.system(size:28,weight:.bold,design:.rounded)).monospacedDigit().foregroundStyle(accent)
+                    Text(eta).font(.system(size:12,weight:.medium)).monospacedDigit().foregroundStyle(muted)
+                }.fixedSize()
             }
             VStack(spacing:9) {
                 GeometryReader { g in
@@ -414,10 +437,10 @@ struct TransferCard: View {
                         Color.clear.enamel(.field,9,0)
                         if fraction > 0 {
                             Color.clear.enamel(.teal,8,1.5).frame(width:max(0,(g.size.width-4)*fraction),height:12)
-                                .padding(.leading,2).animation(.easeOut(duration:0.12),value:fraction)
+                                .padding(.leading,2)
                         }
                     }
-                }.frame(height:17).accessibilityElement().accessibilityLabel("总进度").accessibilityValue("\(m.update?.percent ?? 0)%")
+                }.frame(height:17).accessibilityElement().accessibilityLabel("总进度").accessibilityValue("\(percent)% · \(eta)")
                 HStack { Text(counts); Spacer(); Text(amount) }.monospacedDigit().foregroundStyle(muted).font(.system(size:12))
             }
             Divider()
@@ -434,14 +457,15 @@ final class PortHost:NSHostingView<Root> {
 }
 @MainActor func mainWindow(_ model:Model) -> NSWindow {
     let bounds=NSRect(origin:.zero,size:windowSize)
-    let window=NSWindow(contentRect:bounds,styleMask:[.titled,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
+    let window=NSWindow(contentRect:bounds,styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
     window.title="AgentPort";window.isReleasedWhenClosed=false
     window.tabbingMode = .disallowed;window.titleVisibility = .hidden
     window.titlebarAppearsTransparent=true;window.isMovableByWindowBackground=true
-    let host=PortHost(rootView:Root(m:model));host.sizingOptions=[]
+    let host=PortHost(rootView:Root(m:model));host.sizingOptions=[.minSize]
     if #available(macOS 13.3,*) { host.safeAreaRegions=[] }
     host.frame=bounds;window.contentView=host
     window.setFrame(bounds,display:false)
+    window.contentMinSize=windowSize
     return window
 }
 class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {

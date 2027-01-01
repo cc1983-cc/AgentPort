@@ -6,7 +6,7 @@ import zlib
 // avoids recompressing ciphertext, and disallows ZIP expansion on import. We
 // reconstruct the entire central directory, including offsets and Unix modes,
 // from validated local records. No archive pathname is ever used for extraction.
-private let invalidZip = Failure("不是完整的 AgentPort 迁移 ZIP，或校验失败。请选择原始 ZIP 或其中的 .aport 文件。")
+private let invalidZip = Failure("[Z01] ZIP 结构不完整或被重新打包。请选择原始 ZIP 或其中的 .aport 文件。")
 #if PORTABLE_FORCE_ZIP64
 private let zipMax: UInt64 = 1 // Exercise real ZIP64 records on small sandbox fixtures.
 #else
@@ -27,8 +27,7 @@ private extension Data {
 }
 private extension FileHandle {
     func exact(_ length: Int) throws -> Data {
-        guard let data = try read(upToCount: length), data.count == length else { throw invalidZip }
-        return data
+        try readExactly(self,length,or:invalidZip)
     }
 }
 
@@ -190,7 +189,12 @@ private func writeZip(_ kit: URL, output: URL, dataOnly: Bool, progress: Progres
     try writer.synchronize(); try writer.close(); try update(); done = true
 }
 
-private func unpackZip(_ input: URL, size: UInt64, to file: URL, progress: ProgressSink) throws {
+func verifyContainer(_ input:URL,progress:ProgressSink) throws {
+    guard let st=try info(input),st.st_mode & S_IFMT == S_IFREG,st.st_size>0 else {throw invalidZip}
+    try unpackZip(input,size:UInt64(st.st_size),to:nil,progress:progress)
+}
+
+private func unpackZip(_ input: URL, size: UInt64, to file: URL?, progress: ProgressSink) throws {
     let reader = try zipInput(input,size:size)
     defer { try? reader.close() }
     var index = ZipIndex()
@@ -222,7 +226,7 @@ private func unpackZip(_ input: URL, size: UInt64, to file: URL, progress: Progr
         let position = try reader.offset()
         guard position <= size, count <= size - position, item.header(central:false) == header else { throw invalidZip }
         try index.add(item)
-        let destination = item.isPack ? try createFile(file) : nil
+        let destination = item.isPack ? try file.map(createFile) : nil
         defer { try? destination?.close() }
         var left = count, crc: UInt32 = 0
         while left > 0 {
@@ -230,7 +234,7 @@ private func unpackZip(_ input: URL, size: UInt64, to file: URL, progress: Progr
             crc = data.updating(crc); try destination?.write(contentsOf:data)
             left -= UInt64(data.count); try update(position + count - left)
         }
-        guard crc == item.crc else { throw invalidZip }
+        guard crc == item.crc else { throw Failure("[Z02] ZIP 的 CRC 校验不一致。尚未校验密码，请重新复制原始 ZIP。") }
         try destination?.close()
     }
 }

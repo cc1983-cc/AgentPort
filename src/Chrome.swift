@@ -61,6 +61,11 @@ struct WindowClearance:ViewModifier {
 #if UI_TEST
 final class ChromeLogoMarker:NSView {}
 final class ChromePanelMarker:NSView {}
+final class ChromeWorkMarker:NSView {}
+private struct WorkBounds:NSViewRepresentable {
+    func makeNSView(context:Context) -> ChromeWorkMarker {ChromeWorkMarker()}
+    func updateNSView(_ view:ChromeWorkMarker,context:Context) {}
+}
 private struct LogoBounds:NSViewRepresentable {
     func makeNSView(context:Context) -> ChromeLogoMarker {ChromeLogoMarker()}
     func updateNSView(_ view:ChromeLogoMarker,context:Context) {}
@@ -71,6 +76,13 @@ private struct PanelBounds:NSViewRepresentable {
 }
 #endif
 extension View {
+    func chromeWorkArea() -> some View {
+        #if UI_TEST
+        return background(WorkBounds().allowsHitTesting(false))
+        #else
+        return self
+        #endif
+    }
     func chromePanel() -> some View {
         #if UI_TEST
         return background(PanelBounds().allowsHitTesting(false))

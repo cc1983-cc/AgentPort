@@ -59,3 +59,51 @@ import AppKit
     try png.write(to:root.appendingPathComponent(label+".png"))
     print("PASS",label,"brand width",logo.width,"pt, button clearance",merge ? logo.minX-right:logo.minY-bottom,"pt;",native ? "native AppKit frame" : "measured button illustration")
 }
+
+// Exercise a real AppKit resize, retaining the existing SwiftUI view tree. The
+// source panel should stay bounded while the browsing panel gains usable space.
+@MainActor func checkResponsive(_ window:NSWindow,root:URL,label:String) throws {
+    let shelf=label=="wide-shelf", initial=window.frame
+    guard !window.isVisible,let host=window.contentView,window.styleMask.contains(.resizable),
+          window.minSize.width>=windowSize.width,window.minSize.height>=windowSize.height else {
+        throw Failure("window cannot resize safely: visible=\(window.isVisible), resizable=\(window.styleMask.contains(.resizable)), minSize=\(window.minSize), frame=\(initial.size)")
+    }
+    func resize(_ frame:NSRect) {
+        window.setFrame(frame,display:false)
+        RunLoop.main.run(until:Date(timeIntervalSinceNow:0.12))
+        host.superview?.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
+    }
+    defer { resize(initial) }
+    func measure(_ node:NSView,_ predicate:(NSView)->Bool)->NSRect? {
+        if predicate(node),!node.isHidden,!node.bounds.isEmpty {return node.convert(node.bounds,to:nil)}
+        for subview in node.subviews { if let result=measure(subview,predicate) {return result} }
+        return nil
+    }
+    guard let before=measure(host,{$0 is ChromeWorkMarker}) else {throw Failure("missing work area before resize")}
+    let large=NSSize(width:1360,height:840)
+    resize(NSRect(origin:initial.origin,size:large))
+    guard host.bounds.size==large,!window.isVisible,
+          let panel=measure(host,{$0 is ChromeWorkMarker}),let logo=measure(host,{$0 is ChromeLogoMarker}),
+          panel.width>before.width+150,panel.height>before.height+80,
+          panel.minX>=0,panel.maxX<=large.width,panel.minY>=0,panel.maxY<=large.height,
+          logo.width>=210,logo.width<=219, !logo.intersects(panel) else {throw Failure("\(label) wide window geometry")}
+    if shelf {
+        guard panel.width>=large.width-30,panel.height>=large.height-100 else {throw Failure("library did not expand")}
+    } else {
+        guard panel.width<=880,panel.height<=740,let deck=measure(host,{$0 is MotionView.CanvasView}),
+              deck.size==NSSize(width:240,height:107),!deck.intersects(panel) else {throw Failure("home controls stretched")}
+        guard shouldAnimateCanvas(fixed:nil,visible:true,hidden:false,miniaturized:false),
+              !shouldAnimateCanvas(fixed:0.47,visible:true,hidden:false,miniaturized:false),
+              !shouldAnimateCanvas(fixed:nil,visible:false,hidden:false,miniaturized:false),
+              !shouldAnimateCanvas(fixed:nil,visible:true,hidden:true,miniaturized:false),
+              !shouldAnimateCanvas(fixed:nil,visible:true,hidden:false,miniaturized:true) else {throw Failure("motion visibility policy")}
+        print("PASS visible animation policy, Reduce Motion and occlusion")
+    }
+    guard let image=host.bitmapImageRepForCachingDisplay(in:host.bounds) else {throw Failure("no backing for \(label)")}
+    host.cacheDisplay(in:host.bounds,to:image)
+    guard let png=image.representation(using:.png,properties:[:]),png.count>10000 else {throw Failure("\(label) empty wide image")}
+    try png.write(to:root.appendingPathComponent(label+".png"))
+    print("WIDE",label,"from",before,"to",panel)
+    print("PASS",label,"responsive content and fixed logo proportions")
+}

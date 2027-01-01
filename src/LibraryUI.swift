@@ -64,11 +64,16 @@ struct LibraryView:View {
                         Image(systemName:"lock.fill").foregroundStyle(accent)
                         Text(selected.lastPathComponent).lineLimit(1).truncationMode(.middle).help(selected.path).font(.system(size:11)).foregroundStyle(muted)
                         Spacer(minLength:2)
+                        Button("只校验") {m.verifyOnly()}.buttonStyle(SmallButton()).disabled(m.listing || m.pass.isEmpty).help("校验压缩包、密码、所有加密块和清单，不展开到客户端，也不比对本机")
                         Button("添加多个备份…") { let pass=m.pass;m.useForMerge(selected);m.flow.password=pass }.buttonStyle(SmallButton()).disabled(m.listing)
                     }
                 }
                 SecureField("输入密码，查看会话、任务和文件",text:$m.pass).input().disabled(m.archive == nil || m.listing).onSubmit { if m.step==0 && m.restore { m.advance() } }
-                Text("解锁会在本机临时展开整个包，请预留空间。关闭资料库时清除暂存。 ").font(.caption).foregroundStyle(muted)
+                if m.checkedArchive != nil && m.checkedArchive==m.archive {
+                    Label(m.checkSummary,systemImage:"checkmark.shield.fill").font(.caption).foregroundStyle(success)
+                } else {
+                    Text("浏览需临时展开整个包。若打不开，可先输密码点「只校验」，不写入客户端。").font(.caption).foregroundStyle(muted)
+                }
             }
         }.foregroundStyle(ink)
     }

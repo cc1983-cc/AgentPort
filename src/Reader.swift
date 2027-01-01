@@ -72,6 +72,7 @@ struct ReaderPanel:View {
         if v.source<0 && row.category != "会话" && row.taskID==nil {
             Text("本机版本仅供比对："+v.detail+"。不会把本机文件导出为备份。")
         } else if row.category=="会话" {
+            if row.root==".workbuddy",let guide=v.guidance {Text(verbatim:guide).font(.caption).foregroundStyle(accent).fixedSize(horizontal:false,vertical:true)}
             reader.onAppear{state.load(v)}
         } else if let prompt=v.taskText {
             ScrollView{VStack(alignment:.leading,spacing:14){

@@ -11,6 +11,31 @@ struct Shelf {
     var folders=[String:[String]]()
     var cachedBytes=0
     static let budget=48*1024*1024
+    static let categories=["会话","定时任务","工作区","插件","配置","附件","技能","界面设置","模型设置","Agent 预设","MCP 服务","插件数据","附加目录","原始日志","数据库","仅另存"]
+    static func browse(_ lab:MergeLab,only:Bool=false,cancelled:()->Bool,progress:ProgressSink) throws -> (MergePlan,Shelf,String) {
+        var fraction=0.0
+        func relay(_ u:TransferUpdate) throws {
+            fraction=max(fraction,u.fraction)
+            try progress(TransferUpdate(u.phase,u.label,u.stats,u.total,fraction))
+        }
+        do {
+            let (plan,shelf)=try build(lab,only:only,progress:relay)
+            return (plan,shelf,"")
+        } catch {
+            if cancelled() {throw error}
+            let reason=error.localizedDescription
+            if !only {
+                let start=fraction
+                do {
+                    let (plan,shelf)=try build(lab,only:true){u in
+                        try relay(TransferUpdate(u.phase,"只读浏览 · "+u.label,u.stats,u.total,start+(1-start)*u.fraction))
+                    }
+                    return (plan,shelf,"[L01] 备份已校验通过。本机比对未完成，已改为只读浏览，可独立导出。\n"+reason)
+                } catch {if cancelled(){throw error}}
+            }
+            throw Failure("[L02] 备份已校验通过，但建立资料库索引失败。没有替换数据。\n"+reason)
+        }
+    }
     static func build(_ lab:MergeLab,only:Bool=false,progress:ProgressSink) throws -> (MergePlan,Shelf) {
         func portion(_ offset:Double,_ scale:Double,_ event:TransferUpdate) throws {
             try progress(TransferUpdate(.scan,event.label,event.stats,event.total,offset+scale*event.fraction))
@@ -18,15 +43,17 @@ struct Shelf {
         // Generated fragments are not archive files. Refresh only our own known
         // subdirectories, never a path named by an archive entry.
         for source in lab.sources {
-            for name in try fm.contentsOfDirectory(atPath:source.dir.path) where ["lib-plugin-","lib-settings-"].contains(where:{name.hasPrefix($0) && UUID(uuidString:String(name.dropFirst($0.count))) != nil}) {
+            for name in try fm.contentsOfDirectory(atPath:source.dir.path) where ["lib-plugin-","lib-settings-","lib-buddy-"].contains(where:{name.hasPrefix($0) && UUID(uuidString:String(name.dropFirst($0.count))) != nil}) {
                 let dir=source.dir.child(name)
                 guard dir.deletingLastPathComponent().path==source.dir.path,let st=try info(dir),st.st_mode & S_IFMT==S_IFDIR else {throw corrupt}
                 try fm.removeItem(at:dir)
             }
         }
         var plan=try lab.analyze(archiveOnly:only,progress:{try portion(0,0.55,$0)})
-        let plugins=try PluginShelf.rows(sources:lab.sources,home:only ? lab.dir:lab.home,progress:{try portion(0.55,0.15,$0)})
+        let plugins=try PluginShelf.rows(sources:lab.sources,home:only ? lab.dir:lab.home,progress:{try portion(0.55,0.08,$0)})
+        let chats=try BuddyShelf.rows(sources:lab.sources,progress:{try portion(0.63,0.07,$0)})
         var rows=[MergeRow](),index=Shelf(),keys=Set(plan.rows.map(\.id))
+        for chat in chats where chat.separate && chat.root==".workbuddy" && keys.insert(chat.id).inserted {plan.rows.append(chat)}
         for row in plugins where keys.insert(row.id).inserted {rows.append(row)}
         let count=plan.rows.count
         for (i,r) in plan.rows.enumerated() {
@@ -83,7 +110,7 @@ struct Shelf {
                 }
             }
         }
-        let priorities=["会话","定时任务","工作区","插件","界面设置","模型设置","配置","附件","技能","Agent 预设","MCP 服务","插件数据","附加目录","仅另存"]
+        let priorities=categories
         let ranks=Dictionary(uniqueKeysWithValues:priorities.enumerated().map{($1,$0)})
         plan.rows=rows.sorted{ (ranks[$0.category] ?? 99)<(ranks[$1.category] ?? 99) }
         try progress(TransferUpdate(.done,"已建立临时索引",Stats(files:count),nil,1))

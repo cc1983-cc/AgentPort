@@ -36,7 +36,7 @@ func makeKit(_ sources: [Source], home: URL, parent: URL, app: URL, password: St
 
 struct RestorePlan {
     let home: URL, file: URL, report: Report, tag: String
-    var work: URL { home.child(".AgentPort-stage-" + tag) }
+    var work: URL { home.child(".ap-r-" + tag.suffix(8)) }
     var recovery: URL { home.child("AgentPort 还原前副本 " + tag) }
     var targets: [URL] {
         report.overview.ids.map { id in

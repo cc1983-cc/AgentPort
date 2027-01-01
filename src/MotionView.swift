@@ -3,6 +3,31 @@ import AppKit
 import CoreVideo
 import QuartzCore
 
+// A sheet owns key focus, not the visible portion of its parent window. Keep
+// the renderer independent of focus, the job overlay and enabled/disabled state.
+func shouldAnimateCanvas(fixed:Double?,visible:Bool,hidden:Bool,miniaturized:Bool) -> Bool {
+    fixed == nil && visible && !hidden && !miniaturized
+}
+
+// macOS 13: only queue one repaint, even if the main thread is busy laying out
+// a large library. DispatchQueue.main alone can stall in a nested modal loop.
+private final class FramePulse: @unchecked Sendable {
+    private let lock=NSLock()
+    private var queued=false
+    private let draw: @MainActor @Sendable () -> Void
+    init(draw:@escaping @MainActor @Sendable () -> Void) { self.draw=draw }
+    func signal() {
+        lock.lock()
+        guard !queued else { lock.unlock(); return }
+        queued=true; lock.unlock()
+        RunLoop.main.perform(inModes:[.default,.eventTracking,.modalPanel]) { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); self.queued=false; self.lock.unlock()
+            MainActor.assumeIsolated { self.draw() }
+        }
+    }
+}
+
 struct MotionView: NSViewRepresentable {
     let mode: MigrationMode
     let previewPhase: Double?
@@ -54,13 +79,9 @@ struct MotionView: NSViewRepresentable {
             super.viewDidMoveToWindow(); detach()
             guard let window else { return }
             let center = NotificationCenter.default
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
-                         NSWindow.didChangeOcclusionStateNotification, NSWindow.didChangeScreenNotification,
+            for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didChangeScreenNotification,
                          NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
                 center.addObserver(self, selector: #selector(changed(_:)), name: name, object: window)
-            }
-            for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
-                center.addObserver(self, selector: #selector(changed(_:)), name: name, object: NSApp)
             }
             reconcile()
         }
@@ -77,8 +98,9 @@ struct MotionView: NSViewRepresentable {
             self.endClock = nil; endClock()
         }
         private func reconcile() {
-            guard mode != nil, fixed == nil, let window, window.isKeyWindow, NSApp.isActive,
-                  !isHiddenOrHasHiddenAncestor, !window.isMiniaturized, window.occlusionState.contains(.visible)
+            guard mode != nil, let window,
+                  shouldAnimateCanvas(fixed:fixed,visible:window.occlusionState.contains(.visible),
+                                      hidden:isHiddenOrHasHiddenAncestor,miniaturized:window.isMiniaturized)
             else { stop(); return }
             guard endClock == nil else { return }
             origin = CACurrentMediaTime() - elapsed
@@ -86,21 +108,20 @@ struct MotionView: NSViewRepresentable {
                 let link = displayLink(target: self, selector: #selector(tick(_:)))
                 let fps = Float(max(60, window.screen?.maximumFramesPerSecond ?? 60))
                 link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: fps, preferred: fps)
-                link.add(to: .main, forMode: .common)
+                for mode in [RunLoop.Mode.default,.eventTracking,.modalPanel] {
+                    link.add(to: .main, forMode: mode)
+                }
                 endClock = { link.invalidate() }
             } else {
-                // Core Video callbacks are off-main. A dispatch source coalesces any
-                // pending ticks; late frames sample real time rather than catch up.
+                // Late frames sample real time rather than trying to catch up.
                 let screen = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
                 var ref: CVDisplayLink?
                 guard CVDisplayLinkCreateWithCGDisplay(screen?.uint32Value ?? CGMainDisplayID(), &ref) == kCVReturnSuccess,
                       let link = ref else { return }
-                let pulse = DispatchSource.makeUserDataAddSource(queue: .main)
-                pulse.setEventHandler { [weak self] in self?.needsDisplay = true }
-                pulse.activate()
-                guard CVDisplayLinkSetOutputHandler(link, { _,_,_,_,_ in pulse.add(data: 1); return kCVReturnSuccess }) == kCVReturnSuccess,
-                      CVDisplayLinkStart(link) == kCVReturnSuccess else { pulse.cancel(); return }
-                endClock = { CVDisplayLinkStop(link); pulse.cancel() }
+                let pulse = FramePulse { [weak self] in self?.needsDisplay = true }
+                guard CVDisplayLinkSetOutputHandler(link, { _,_,_,_,_ in pulse.signal(); return kCVReturnSuccess }) == kCVReturnSuccess,
+                      CVDisplayLinkStart(link) == kCVReturnSuccess else { return }
+                endClock = { CVDisplayLinkStop(link) }
             }
         }
         @objc private func tick(_ sender: AnyObject) { needsDisplay = true }

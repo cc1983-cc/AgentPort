@@ -8,7 +8,17 @@ struct Failure: LocalizedError {
     init(_ text: String) { errorDescription = text }
 }
 let fm = FileManager.default
-let corrupt = Failure("密码不正确，或备份包已损坏、不完整。没有替换任何数据。")
+let corrupt = Failure("[A04] 备份内的目录或文件清单不符合安全规则。请保留原包，使用新版 AgentPort 打开。")
+private let incomplete = Failure("[A01] 加密数据不完整，未读到预期的内容。请核对源文件大小，或重新复制原包。")
+// FileHandle.read(upToCount:) is allowed to return fewer bytes than requested.
+func readExactly(_ file:FileHandle,_ count:Int,or failure:Failure) throws -> Data {
+    var bytes=Data()
+    while bytes.count < count {
+        guard let part=try file.read(upToCount:count-bytes.count),!part.isEmpty else {throw failure}
+        if bytes.isEmpty {bytes=part} else {bytes.append(part)}
+    }
+    return bytes
+}
 private let block = 1 << 20
 // Older readers must not silently ignore light-mode or authorization guards.
 private let magic = Data("APORT003".utf8)
@@ -109,29 +119,30 @@ final class PackReader {
     }
     private let decoder = JSONDecoder()
     private static func exact(_ stream: FileHandle, _ n: Int) throws -> Data {
-        if n == 0 { return Data() }
-        guard let bytes = try stream.read(upToCount: n), bytes.count == n else { throw corrupt }
-        return bytes
+        try readExactly(stream,n,or:incomplete)
     }
     init(_ file: URL, _ password: String) throws {
         stream = try FileHandle(forReadingFrom: file)
         var st = stat()
-        guard fstat(stream.fileDescriptor, &st) == 0, st.st_size > 0 else { throw corrupt }
+        guard fstat(stream.fileDescriptor, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_size > 0 else { throw incomplete }
         length = Double(st.st_size)
         header = try Self.exact(stream, magic.count + 32)
         completed = header.count
-        guard supportedArchiveHeader(header) else { throw Failure("请选择 AgentPort 生成的 .aport 备份包。") }
+        guard supportedArchiveHeader(header) else { throw Failure("[A00] 无法识别备份格式。请使用不低于创建时版本的 AgentPort 打开原包。") }
         secret = try key(password, Data(header.suffix(32)))
     }
     private func fill() throws {
         let lengths = try Self.exact(stream, 8)
         let n = integer(lengths.prefix(4)), m = integer(lengths.suffix(4))
-        guard n <= block, m <= n, m > 0 || n == 0 else { throw corrupt }
+        guard n <= block, m <= n, m > 0 || n == 0 else { throw incomplete }
         let cipher = try Self.exact(stream, m), tag = try Self.exact(stream, 16)
         let box = try AES.GCM.SealedBox(nonce: nonce(index), ciphertext: cipher, tag: tag)
-        guard let plain = try? AES.GCM.open(box, using: secret, authenticating: header + lengths) else { throw corrupt }
+        guard let plain = try? AES.GCM.open(box, using: secret, authenticating: header + lengths) else {
+            if index == 0 {throw Failure("[A02] 首块未能解锁。请核对所选备份、密码、输入法和首尾空格。首块被改动也会出现这个提示，不能据此判定整个包损坏。")}
+            throw Failure("[A03] 已成功解锁，但第 \(index+1) 个数据块未通过认证。请保留原件，重新复制备份后再试。")
+        }
         pending = n == m ? plain : transform(plain, size: n + 1, encode: false)
-        guard pending.count == n else { throw corrupt }
+        guard pending.count == n else { throw Failure("[A05] 第 \(index+1) 个数据块通过认证，但系统未能解压。请保留原包。") }
         completed += frameSize
         frameSize = m + 24
         index += 1
@@ -142,7 +153,7 @@ final class PackReader {
         var result = Data()
         while result.count < n {
             if cursor == pending.count { try fill() }
-            guard !pending.isEmpty else { throw corrupt }
+            guard !pending.isEmpty else { throw incomplete }
             let end = min(pending.count, cursor + n - result.count)
             result.append(pending[cursor..<end]); cursor = end
         }
@@ -150,13 +161,13 @@ final class PackReader {
     }
     func record<T: Decodable>() throws -> T {
         let bytes = try take(integer(take(4)))
-        guard let value = try? decoder.decode(T.self, from: bytes) else { throw corrupt }
+        guard let value = try? decoder.decode(T.self, from: bytes) else { throw Failure("[A06] 解锁成功，但当前版本无法解析 \(T.self) 记录。请保留原包并使用更新版本。") }
         return value
     }
     func finish() throws {
         guard cursor == pending.count else { throw corrupt }
         try fill()
-        guard pending.isEmpty, (try stream.read(upToCount: 1) ?? Data()).isEmpty else { throw corrupt }
+        guard pending.isEmpty, (try stream.read(upToCount: 1) ?? Data()).isEmpty else { throw incomplete }
         try stream.close()
     }
 }

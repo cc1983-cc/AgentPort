@@ -42,6 +42,7 @@ import Foundation
         try put(".codex/config.toml")
         try put(".codex/.env.local")
         try put(".workbuddy/tasks/first")
+        try put(".workbuddy/projects/demo/local.jsonl")
         try put(".workbuddy/auth/fixture")
         try put(".workbuddy/SECURITY/sample")
         try put("Library/Preferences/com.deepseek.dsh.plist")
@@ -50,6 +51,7 @@ import Foundation
         try fm.createSymbolicLink(atPath:src.child(".dsh/outside").path,withDestinationPath:"../../outside")
         let inputs=discover(src)+[Source(id:"extra:Extra",url:src.child("Extra"))]
         let estimate=try BackupEstimate.scan(inputs,excludingApp:app)
+        try check(estimate.bytes("buddy",part:.sessions)>0,"WorkBuddy 项目日志计入会话范围")
         try check(!estimate.partial && estimate.parts("dsh")==BackupPart.allCases,"分类识别覆盖 11 类常用位置")
         try reject("取消容量估算不继续访问文件") {_=try BackupEstimate.scan(inputs,cancelled:{true})}
         let before=try DSHInventory.scan(home:src,ids:inputs.map(\.id))
@@ -60,8 +62,9 @@ import Foundation
         var scope=BackupScope()
         for part in [BackupPart.sessions,.attachments,.plugins,.runtime,.models,.cache,.tasks] {scope.set("dsh",part,enabled:false)}
         scope.set("buddy",.tasks,enabled:false)
+        scope.set("buddy",.sessions,enabled:false)
         scope.set("codex",.settings,enabled:false)
-        try check(scope.customized && scope.details.count==3 && scope.summary.contains("9"),"按应用独立勾选及显示取消的项目")
+        try check(scope.customized && scope.details.count==3 && scope.summary.contains("10"),"按应用独立勾选及显示取消的项目")
         try check(try JSONDecoder().decode(BackupScope.self,from:JSONEncoder().encode(scope))==scope,"范围元数据可完整往返")
         try check(!scope.limited(to:inputs.filter{$0.id.hasPrefix("extra:")}).customized,"未选择应用的旧范围不影响新备份")
         let (zip,report)=try makeDelivery(inputs,home:src,parent:carry,app:app,password:pass,flavor:.environment,reviewedInventory:before,scope:scope,progress:noop)

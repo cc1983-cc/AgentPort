@@ -11,7 +11,7 @@ echo "Shelf test root: $root"
 mkdir "$root/home" "$root/tmp" "$root/AgentPort.app"
 bash tests/zstd.sh "$(uname -m)" "$root/zstd.a"
 swiftc -DPORT_ZSTD -DTEST_FIXTURES -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
-  src/{Archive,Engine,Transfer,Versions,Delivery,Portable,Merge,Inventory,LocalGuard,Transcript,PluginShelf,Shelf,Extract}.swift "$root/zstd.a" tests/ShelfChecks.swift -o "$root/Checks"
+  src/{Archive,Engine,Transfer,Versions,Delivery,Portable,Merge,Inventory,LocalGuard,Transcript,PluginShelf,WorkBuddy,Shelf,Extract}.swift "$root/zstd.a" tests/ShelfChecks.swift -o "$root/Checks"
 profile="$PWD/tests/isolated.sb"
 (
   cd "$root"

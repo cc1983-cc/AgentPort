@@ -8,6 +8,9 @@ struct Root: View {
 struct PortContent: View {
     @ObservedObject var m: Model
     @Environment(\.traffic) private var traffic
+    // Lists use the extra window area for rows and paths, not larger controls.
+    // Short forms stay centered at a readable line length on large displays.
+    private var listPage:Bool { (m.restore && m.step<3) || m.step==2 }
     private var privacy:some View {
         Label("离线处理  ·  AES-256",systemImage:"lock.shield.fill").font(.system(size:11,weight:.medium)).foregroundStyle(muted)
     }
@@ -220,7 +223,7 @@ struct PortContent: View {
                     }
                 }
             }
-            note(m.restore ? "请退出客户端并停止后台任务。整目录替换，不合并；原件未加密。备份中的启用任务可能在启动后运行，请先停用旧机任务。" : "请保存工作并按 ⌘Q 退出所选应用，停止后台任务。备份会自动回读校验，独立凭证请另行授权。")
+            note(m.restore ? "请退出客户端并停止后台任务。整目录替换，不合并；原件未加密。备份中的启用任务可能在启动后运行，请先停用旧机任务。" : "请按 ⌘Q 退出所选应用并停止后台任务。备份后会自动试还原，请预留解压空间。独立凭证需重新授权。")
         }
     }
     private var completed: some View {
@@ -256,7 +259,7 @@ struct PortContent: View {
             VStack(spacing:0) {
             if m.merging {
             mergeBrand
-            MergeWizard(m:m,flow:m.flow).padding(.horizontal,13).padding(.bottom,17) } else {
+            MergeWizard(m:m,flow:m.flow).chromeWorkArea().padding(.horizontal,13).padding(.bottom,17) } else {
             HStack(spacing:5) {
                 rail
                 VStack(alignment:.leading,spacing:13) {
@@ -272,15 +275,15 @@ struct PortContent: View {
                     }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
                     Divider()
                     controls
-                }.padding(.horizontal,26).padding(.vertical,24).enamel(.panel,24,4).padding(.top,12).padding(.bottom,17)
-            }.padding(.trailing,13).disabled(m.job != nil)
+                }.padding(.horizontal,26).padding(.vertical,24).enamel(.panel,24,4).chromeWorkArea().padding(.top,12).padding(.bottom,17)
+            }.padding(.trailing,13).frame(maxWidth:listPage ? .infinity:1140,maxHeight:listPage ? .infinity:740).disabled(m.job != nil)
             }
             }
             if let job = m.job {
                 Color.black.opacity(0.42).ignoresSafeArea()
                 TransferCard(m:m,job:job)
             }
-        }.frame(width:windowSize.width,height:windowSize.height).foregroundStyle(ink).tint(accent)
+        }.frame(minWidth:windowSize.width,maxWidth:.infinity,minHeight:windowSize.height,maxHeight:.infinity).foregroundStyle(ink).tint(accent)
         .onChange(of:m.job != nil) { busy in
             Delegate.busy = busy
             NSApp.windows.first(where: { $0.title == "AgentPort" })?.standardWindowButton(.closeButton)?.isEnabled = !busy
@@ -293,6 +296,6 @@ struct PortContent: View {
             if m.job==nil && !m.listing && ((m.restore && m.step==0) || m.showLibrary) { m.reloadLibrary() }
         }
         .sheet(isPresented:$m.showAudit) { AuditView(notes:m.audit,comparison:m.flow.healthNotes) }
-        .alert("操作未完成",isPresented:Binding(get:{ !m.message.isEmpty }, set:{ if !$0 { m.message = "" } })) { Button("知道了") {} } message: { Text(m.message) }
+        .alert(m.message.hasPrefix("[L01]") ? "已切换为只读浏览":"操作未完成",isPresented:Binding(get:{ !m.message.isEmpty }, set:{ if !$0 { m.message = "" } })) { Button("知道了") {} } message: { Text(m.message) }
     }
 }

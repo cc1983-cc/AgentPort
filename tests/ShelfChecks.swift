@@ -68,6 +68,9 @@ import CryptoKit
         var stopped=false
         do {_=try again.apply([model.id:.only(0)],app:app,beforeCommit:{},progress:noop)} catch {stopped=true}
         try check(try stopped && String(contentsOf:local.child(prefs)).contains("changed"),"本机偏好变动时拒绝提交过期计划")
+        try fm.createDirectory(at:local.child(project),withIntermediateDirectories:true)
+        let (fallback,backupIndex,notice)=try Shelf.browse(lab,cancelled:{false},progress:noop)
+        try check(fallback.archiveOnly && notice.hasPrefix("[L01]") && backupIndex.matches(convo,"计划-今天"),"目标类型不一致时自动进入只读浏览，不误报备份损坏")
         lab.close();try check(try info(lab.dir)==nil,"关闭后移除会话与生成的插件和设置暂存")
         print("ALL SHELF CHECKS PASSED")
     }

@@ -114,13 +114,13 @@ final class MergeFlow: ObservableObject {
                 })
                 if browse {
                     do {
-                        let (plan,index)=try Shelf.build(session,progress:{event in try sink(TransferUpdate(event.phase,event.label,event.stats,event.total,0.64+0.36*event.fraction))})
-                        let versions=plan.comparisons
-                        return {self.sources=session.sources;self.file=nil;self.clearPlan();self.plan=plan;self.shelf=index;self.versions=versions;self.page=1}
+                        let (plan,index,notice)=try Shelf.browse(session,cancelled:{j.cancel.isCancelled},progress:{event in try sink(TransferUpdate(event.phase,event.label,event.stats,event.total,0.64+0.36*event.fraction))})
+                        let versions=plan.archiveOnly ? []:plan.comparisons
+                        return {self.sources=session.sources;self.file=nil;self.clearPlan();self.plan=plan;self.shelf=index;self.versions=versions;self.page=1;m.message=notice}
                     } catch {
                         if j.cancel.isCancelled {session.remove(session.sources.count-1);throw error}
                         let reason=error.localizedDescription
-                        return {self.sources=session.sources;self.file=nil;self.clearPlan();m.message=reason+" 可尝试下方的只读浏览，不与本机比对。"}
+                        return {self.sources=session.sources;self.file=nil;self.clearPlan();m.message=reason}
                     }
                 }
                 return {self.sources=session.sources;self.file=nil;self.clearPlan()}
@@ -131,9 +131,9 @@ final class MergeFlow: ObservableObject {
         guard let lab,!sources.isEmpty,file==nil,m.job==nil else{return}
         clearPlan()
         m.perform("整理备份内容") { [self] j in
-            let (report,index)=try Shelf.build(lab,only:only,progress:j.sink(m))
-            let check=only ? []:report.comparisons
-            return {self.plan=report;self.versions=check;self.shelf=index;self.page=1}
+            let (report,index,notice)=try Shelf.browse(lab,only:only,cancelled:{j.cancel.isCancelled},progress:j.sink(m))
+            let check=report.archiveOnly ? []:report.comparisons
+            return {self.plan=report;self.versions=check;self.shelf=index;self.page=1;m.message=notice}
         }
     }
     func recommend() {

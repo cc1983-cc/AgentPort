@@ -169,9 +169,10 @@ private func taskVersion(_ source:Int,_ url:URL,_ item:Object,_ id:String) throw
 final class MergeLab {
     let home:URL, dir:URL
     private(set) var sources:[MergeSource] = []
+    private var serial=0
     private var closed = false
     init(home:URL) throws {
-        self.home = home; dir = home.child(".AgentPort-merge-"+UUID().uuidString)
+        self.home = home; dir = home.child(".ap-m-"+UUID().uuidString.prefix(8))
         try mkdirPrivate(dir)
     }
     func close() { if !closed { closed = true; try? fm.removeItem(at:dir) } }
@@ -179,7 +180,8 @@ final class MergeLab {
     func remove(_ i:Int) { let old = sources.remove(at:i); try? fm.removeItem(at:old.dir) }
     func add(file:URL,password:String,progress:ProgressSink) throws {
         guard !closed, !sources.contains(where:{ $0.file.resolvingSymlinksInPath() == file.resolvingSymlinksInPath() }) else { throw Failure("已添加这个备份，请选择另一个来源。") }
-        let tmp = dir.child(UUID().uuidString); try mkdirPrivate(tmp)
+        serial+=1
+        let tmp = dir.child(String(serial,radix:36)); try mkdirPrivate(tmp)
         do {
             let report = try readDelivery(file,home:home,password:password,staging:tmp,progress:progress)
             try progress(TransferUpdate(.done,"来源已校验",report.stats,report.stats,1))
@@ -250,7 +252,9 @@ final class MergeLab {
                     var separate = extra || opaque || sensitive || (!project && !session && !config && !attachment)
                     var category = separate ? "仅另存" : session ? "会话" : config ? "配置" : attachment ? "附件" : "工作区"
                     if separate {
-                        if lower.contains("/skills/") { category="技能" }
+                        if root==".workbuddy" && lower.hasPrefix(".workbuddy/projects/") && (lower.hasSuffix(".jsonl") || lower.hasSuffix(".ndjson")) {category="原始日志"}
+                        else if sensitive {category="数据库"}
+                        else if lower.contains("/skills/") { category="技能" }
                         else if lower.contains("/agent-presets/") || lower.contains("/agents/") { category="Agent 预设" }
                         else if ["mcp.json","mcp.yml","mcp.yaml",".mcp.json"].contains(name.lowercased()) { category="MCP 服务" }
                         else if ["cordis.patch.yml","package.json","settings.json","config.json","keybindings.json"].contains(name) { category="配置" }

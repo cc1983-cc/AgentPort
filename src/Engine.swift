@@ -176,7 +176,7 @@ private struct ScopeRoute:Hashable {
             } else {
                 switch first {
                 case "sessions","archived_sessions","history","history.jsonl","session_index.jsonl","conversations","chats":category = .sessions
-                case "projects" where source.id==".claude":category = .sessions
+                case "projects" where [".claude",".workbuddy"].contains(source.id):category = .sessions
                 case "attachments","uploads":category = .attachments
                 case "tasks","schedule","schedule.json","automations":category = .tasks
                 case "skills","agents","agent-presets","presets","commands","agents.md","claude.md":category = .skills
@@ -216,7 +216,10 @@ struct Overview: Codable, Equatable {
     var flavor:BackupFlavor? = nil
     var inventory:DSHInventory? = nil
     var scope:BackupScope? = nil
+    // Authenticated before extraction; older archives use consumed frame bytes.
+    var totals:Stats? = nil
     func validate() throws {
+        if let totals {guard totals.files>=0,totals.bytes>=0,totals.skipped>=0 else {throw corrupt}}
         guard !ids.isEmpty, ids.count <= 128, Set(ids).count == ids.count else { throw corrupt }
         try scope?.validate()
         guard (flavor == .environment) == (inventory != nil) else { throw corrupt }
@@ -254,8 +257,11 @@ struct TransferUpdate {
 typealias ProgressSink = (TransferUpdate) throws -> Void
 private extension Stats {
     // Small and empty files also incur per-file I/O and metadata work.
-    var units: Double { Double(bytes) + 4096 * Double(files) }
-    func ratio(to total: Stats) -> Double { min(1, units / max(1, total.units)) }
+    func ratio(to total: Stats,extracting:Bool=false) -> Double {
+        let weight=extracting ? 131072.0 : 32768.0
+        func cost(_ s:Stats)->Double {Double(s.bytes) + weight * Double(s.files)}
+        return min(1,cost(self)/max(1,cost(total)))
+    }
 }
 
 private let ignored: Set<String> = ["Cookies", "Cookies-journal", "Login Data", "Login Data-journal", "SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort", "lockfile", ".DS_Store", ".credentials.yaml", ".credentials.json", "relay-device-credentials.json", "auth.json", "oauth_creds.json", "keyblob", "login-device-nonce"]
@@ -366,7 +372,11 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludin
         let title = catalog[root]?.name ?? String(root.dropFirst(6))
         func tick() throws {
             if writer == nil {
-                try progress(TransferUpdate(.scan, "\(title) · 第 \(rootIndex+1)/\(inputs.count) 处", stats, nil, 0.05 * Double(rootIndex) / Double(inputs.count)))
+                // No fake total for a tree we haven't enumerated. A bounded curve
+                // shows continuing work even if almost all files share one root.
+                let count=Double(scanned.count)
+                let share=0.80*count/(count+20000)+0.20*Double(rootIndex)/Double(inputs.count)
+                try progress(TransferUpdate(.scan, "\(title) · 第 \(rootIndex+1)/\(inputs.count) 处", stats, nil, 0.05 * share))
             } else {
                 try progress(TransferUpdate(.pack, title, stats, total, 0.05 + 0.70 * stats.ratio(to: total)))
             }
@@ -410,7 +420,7 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludin
             while left > 0 {
                 let n = Int(min(left, 1 << 20))
                 try autoreleasepool {
-                    guard let chunk = try file.read(upToCount: n), chunk.count == n else { throw changed }
+                    let chunk = try readExactly(file,n,or:changed)
                     try w.append(chunk)
                 }
                 left -= Int64(n); stats.bytes += Int64(n)
@@ -438,7 +448,7 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludin
     guard !included.isEmpty else {throw Failure("所选类别中没有可备份的文件。请调整自定义内容，或恢复推荐设置。")}
     let recorded:DSHInventory? = included.contains(".dsh") ? inventory.map {selection.customized ? selection.inventory($0,ids:included):$0}:nil
     let storedFlavor:BackupFlavor = flavor == .environment && recorded == nil ? .full:flavor
-    let meta = Overview(ids:included,date:Date(),origin:home.path,clients:ClientProbe(home:home).snapshot(included),flavor:storedFlavor,inventory:recorded,scope:selection.customized ? selection:nil)
+    let meta = Overview(ids:included,date:Date(),origin:home.path,clients:ClientProbe(home:home).snapshot(included),flavor:storedFlavor,inventory:recorded,scope:selection.customized ? selection:nil,totals:stats)
     try meta.validate()
     total = stats; stats = Stats()
     try progress(TransferUpdate(.pack, "准备加密", stats, total, 0.05))
@@ -469,12 +479,14 @@ func readPack(_ file: URL, password: String, expected: Report? = nil, staging: U
     var stats = Stats()
     var label = ""
     func tick() throws {
-        let ratio = expected.map { stats.ratio(to: $0.stats) } ?? r.fraction
+        let totals = expected?.stats ?? meta.totals
+        let ratio = totals.map { stats.ratio(to:$0,extracting:staging != nil) } ?? r.fraction
         let fraction = staging != nil ? 0.96 * ratio : (expected == nil ? 0.99 * ratio : 0.75 + 0.23 * ratio)
-        try progress(TransferUpdate(staging == nil ? .verify : .extract, label, stats, expected?.stats, fraction))
+        try progress(TransferUpdate(staging == nil ? .verify : .extract, label, stats, totals, fraction))
     }
     func readEntry(_ e: Entry, _ url: URL?, depth: Int) throws {
         guard depth < 256, safeName(e.name), e.size >= 0, abs(e.modified) < 1e12 else { throw corrupt }
+        if let url,url.path.utf8.count >= Int(PATH_MAX) {throw Failure("[T03] \(label) 中有过长路径，无法在此 Mac 的临时目录展开。请使用较短的主目录路径或先用「只校验」确认原包。")}
         try tick()
         switch e.kind {
         case "d":
@@ -514,10 +526,15 @@ func readPack(_ file: URL, password: String, expected: Report? = nil, staging: U
         let e: Entry = try r.record()
         let isFile = id.hasPrefix("Library/Preferences/") || id == ".claude.json"
         guard e.name == "root", e.kind == (isFile ? "f" : "d") else { throw corrupt }
-        try readEntry(e, staging?.child(String(i)), depth: 0)
+        do {try readEntry(e, staging?.child(String(i)), depth: 0)}
+        catch let error as Failure {throw error}
+        catch {
+            let stage=staging == nil ? "校验":"临时展开"
+            throw Failure("[T01] \(label) · \(stage)时读写失败（已处理 \(stats.files) 个文件）。请检查空间、路径和访问权限。\n"+error.localizedDescription)
+        }
     }
     let recorded: Stats = try r.record()
-    guard recorded.files == stats.files, recorded.bytes == stats.bytes, recorded.skipped >= 0 else { throw corrupt }
+    guard recorded.files == stats.files, recorded.bytes == stats.bytes, recorded.skipped >= 0,meta.totals == nil || meta.totals==recorded else { throw corrupt }
     try r.finish()
     let result = Report(overview: meta, stats: recorded)
     if let expected, result != expected { throw Failure("备份已改变，请重新校验。") }

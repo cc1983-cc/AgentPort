@@ -159,8 +159,9 @@ struct LibraryExport {
             guard let rootIndex=source.report.overview.ids.firstIndex(of:row.root) else {throw invalid}
             let original=try verifyPath(item.file,below:source.dir)
             let plugin = original[0].hasPrefix("lib-plugin-") && row.category=="插件"
+            let buddy = original[0].hasPrefix("lib-buddy-") && UUID(uuidString:String(original[0].dropFirst(10))) != nil && row.root==".workbuddy" && row.category=="会话" && row.separate && original.count==2 && original[1].hasSuffix(".jsonl")
             let settings = original[0].hasPrefix("lib-settings-") && ["界面设置","快捷键","模型设置"].contains(row.category)
-            guard original.first==String(rootIndex) || plugin || settings,!original.dropFirst().contains(where:privateName) else {throw invalid}
+            guard original.first==String(rootIndex) || plugin || settings || buddy,!original.dropFirst().contains(where:privateName) else {throw invalid}
             let sourceDir=try directory(stage,[sourceName(item.source)])
             if let id=row.taskID {
                 guard row.root==".dsh",Array(original.dropFirst())==["storages","schedule.json"] else {throw invalid}
@@ -183,6 +184,7 @@ struct LibraryExport {
                     guard row.key.hasPrefix(root),original.count>1 else {throw invalid}
                     names=["插件"]+row.key.dropFirst(root.count).components(separatedBy:"/")
                 } else if settings {names=["软件设置",row.product,row.category+"-"+String(item.digest.prefix(12))+".json"]}
+                else if buddy {names=["会话","WorkBuddy"]}
                 else if row.root.hasPrefix("extra:") {names=["附加目录",String(row.root.dropFirst(6))]}
                 else {
                     guard catalog[row.root] != nil else {throw invalid}

@@ -40,7 +40,7 @@ func companionURL(for app:URL, in parent:URL) throws -> URL {
     let origin = app.deletingLastPathComponent().resolvingSymlinksInPath()
     if let a=try info(origin),let b=try info(parent.resolvingSymlinksInPath()),a.st_dev == b.st_dev,a.st_ino == b.st_ino { return app }
     var vacant:URL?
-    let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.93"
+    let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.94"
     let alternate="AgentPort \(version).app"
     for name in ["AgentPort.app",alternate] {
         let dest=parent.child(name)
@@ -63,10 +63,10 @@ func makeDelivery(_ sources:[Source],home:URL,parent:URL,app:URL,password:String
     try mkdirPrivate(payload)
     let file=scratch.child("raw.aport")
     func packing(_ u:TransferUpdate) throws {
-        try progress(TransferUpdate(u.phase,u.label,u.stats,u.total,u.fraction * 0.89))
+        let p=u.phase == .scan ? 1.20*u.fraction : 0.06 + (u.fraction-0.05)*0.70
+        try progress(TransferUpdate(u.phase,u.label,u.stats,u.total,min(0.55,p)))
     }
     let report=try pack(sources,home:home,output:file,password:password,excludingApp:app,flavor:flavor,reviewedInventory:reviewedInventory,scope:scope,progress:packing)
-    _=try readPack(file,password:password,expected:report,progress:packing)
     let written=Set(report.overview.ids)
     var dest=parent.child(backupName(sources.filter{written.contains($0.id)},at:report.overview.date,flavor:flavor,scope:report.overview.scope ?? BackupScope()))
     if try info(dest) != nil { dest=parent.child(dest.deletingPathExtension().lastPathComponent+"_"+String(UUID().uuidString.prefix(6))+".zip") }
@@ -74,13 +74,20 @@ func makeDelivery(_ sources:[Source],home:URL,parent:URL,app:URL,password:String
     try moveNew(file,entry)
     let zip=scratch.child("portable.zip")
     try zipPayload(payload,output:zip) { u in
-        try progress(TransferUpdate(.copy,"封装加密数据 ZIP",report.stats,report.stats,0.89+0.06*u.fraction))
+        try progress(TransferUpdate(.copy,"封装加密数据 ZIP",u.stats,u.total,min(0.60,0.55+0.05*u.fraction)))
     }
     try fm.removeItem(at:entry)
-    let check=try OpenedPack(zip,home:scratch) { u in
-        try progress(TransferUpdate(.verify,"回读 ZIP",report.stats,report.stats,0.95+0.04*u.fraction))
+    // Use the actual final ZIP, not the intermediate stream. Never stage
+    // decrypted content on the removable drive or in an active client root.
+    let check=try OpenedPack(zip,home:home) { u in
+        try progress(TransferUpdate(.verify,"回读 ZIP · 校验 CRC",u.stats,u.total,min(0.65,0.60+0.05*u.fraction)))
     }
-    check.close()
+    do {
+        defer {check.close()}
+        try trialRead(check.file,home:home,password:password,expected:report) {u in
+            try progress(TransferUpdate(.verify,"试还原 · "+u.label,u.stats,u.total,0.65+0.33*u.fraction/0.96))
+        }
+    }
     let publishApp=try info(companion) == nil
     let staged=scratch.child("AgentPort.app")
     if publishApp {
@@ -97,6 +104,22 @@ func makeDelivery(_ sources:[Source],home:URL,parent:URL,app:URL,password:String
     try moveNew(zip,dest)
     try? progress(TransferUpdate(.done,"迁移包已保存",report.stats,report.stats,1))
     return (dest,report)
+}
+
+// Exercise the same two levels of private staging as the library. No destination
+// is ever replaced. Cleanup errors prevent publication and tell the owner where.
+func trialRead(_ file:URL,home:URL,password:String,expected:Report?,progress:ProgressSink) throws {
+    let folder=home.child(".ap-t-"+UUID().uuidString.prefix(8))
+    try mkdirPrivate(folder)
+    let stage=folder.child("0000")
+    let outcome=Result { () throws -> Report in
+        try mkdirPrivate(stage)
+        let report=try readPack(file,password:password,expected:expected,staging:stage,progress:progress)
+        try progress(TransferUpdate(.verify,"清理本机暂存",report.stats,report.stats,0.96))
+        return report
+    }
+    do {try fm.removeItem(at:folder)} catch {throw Failure("[T02] 未能清除试还原的明文暂存，请手动移除："+folder.path)}
+    _=try outcome.get()
 }
 
 // Keep the original file as the plan's protected path. Reopen and authenticate on

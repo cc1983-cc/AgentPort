@@ -55,12 +55,14 @@ import SwiftUI
             try put(user,"Documents/deepseek-harness/default-workspace/deliverables/Example.txt",Data())
         }
         try setup(source,revision:"1.2.3")
+        let buddy=[#"{"type":"ai-title","title":"周报 · 项目进展"}"#,#"{"type":"message","role":"user","timestamp":1798171200000,"content":[{"type":"input_text","text":"<user_query>帮我整理本周的试用反馈。</user_query>"}]}"#,#"{"type":"message","role":"assistant","timestamp":1798171205000,"content":[{"type":"output_text","text":"本周访谈了 10 位用户，大家最希望优先改进搜索和导出功能。"}]}"#].joined(separator:"\n")
+        try put(source,".workbuddy/projects/demo/01234567-89ab-cdef-0123-456789abcdef.jsonl",Data(buddy.utf8))
         let (sample,_) = try makeDelivery(discover(source),home:source,parent:root,app:bundle,password:"fixture-only",flavor:.environment,progress:{ _ in })
         let app = NSApplication.shared
         app.applicationIconImage = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort.icns"))
         guard app.applicationIconImage?.isValid == true, AgentPortLogo.light?.isValid == true, AgentPortLogo.dark?.isValid == true,
-              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.93" else { throw Failure("missing icon, wordmark or version") }
-        print("PASS release 1.93 icon and both wordmarks decode")
+              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.94" else { throw Failure("missing icon, wordmark or version") }
+        print("PASS release 1.94 icon and both wordmarks decode")
         let model = Model()
         func waitForList(_ m:Model) throws {
             let until=Date(timeIntervalSinceNow:5)
@@ -94,6 +96,7 @@ import SwiftUI
         }
         let light = try draw("light",.aqua)
         try checkChrome(window,root:root,label:"chrome-main")
+        try checkResponsive(window,root:root,label:"wide-home")
         guard window.titleVisibility == .hidden, window.tabbingMode == .disallowed, window.titlebarAppearsTransparent, window.standardWindowButton(.closeButton) != nil, window.frame.size==rect.size, view.safeAreaInsets.top==0 else { throw Failure("native window chrome") }
         print("PASS hidden title, tabs off, standard close button present")
         model.phase=0.28;model.previewMode = .merge
@@ -160,10 +163,17 @@ import SwiftUI
         model.environmentPage=1;try panel(EnvironmentSheet(m:model),"authorization",sheet);model.environmentPage=0
         print("PASS password gate and backup review")
         let job = Job(); model.job = job
-        let event = TransferUpdate(.pack,"WorkBuddy",Stats(files:356,bytes:27_000_000),Stats(files:520,bytes:34_307_755),0.59)
+        let clockNow=ProcessInfo.processInfo.systemUptime
+        let total=Stats(files:112000,bytes:7_250_000_000)
+        for i in 0..<21 {
+            let t=clockNow-5.25+Double(i)*0.25
+            job.clock.observe(TransferUpdate(.pack,"WorkBuddy",Stats(files:2800*i,bytes:180_000_000*Int64(i)),total,0.06+0.0122*Double(i)),at:t)
+            _=job.clock.display(at:t)
+        }
+        let event = TransferUpdate(.pack,"WorkBuddy",Stats(files:58800,bytes:3_780_000_000),total,0.3162)
         try job.sink(model)(event)
         _ = try draw("progress-dark",.darkAqua)
-        guard model.update?.percent == 59, model.status == "加密打包" else { throw Failure("progress update was not delivered") }
+        guard model.update?.percent == 31, model.status == "加密打包",job.clock.display(at:ProcessInfo.processInfo.systemUptime).eta.contains("预计剩余") else { throw Failure("progress update was not delivered") }
         print("PASS progress view received actual job callback")
         _ = try draw("progress-light",.aqua)
         model.job = nil; model.openLibrary(); try waitForList(model)
@@ -186,7 +196,7 @@ import SwiftUI
         guard launched.restore,launched.backups.count==3, launched.archive==launched.backups.first?.file,
               launched.backups.last?.format=="旧版 ZIP",launched.backups.last?.timestamp.contains("2025-12-31")==true,
               launched.backups.first(where:{$0.file.path==renamed.path})?.title=="WorkBuddy · 含工作区" else {throw Failure("multi startup: \(launched.backups)")}
-        print("PASS multiple backups sorted on launch, 1.7, renamed 1.93, no ordinary ZIP, hidden file or symlink")
+        print("PASS multiple backups sorted on launch, 1.7, renamed 1.94, no ordinary ZIP, hidden file or symlink")
         model.openLibrary(prefer:first);try waitForList(model)
         guard model.archive?.path==first.path else {throw Failure("reveal saved backup")}
         _ = try draw("restore-dark",.darkAqua)
@@ -204,11 +214,25 @@ import SwiftUI
         model.reloadLibrary();model.reloadLibrary(local,prefer:first);try waitForList(model)
         guard model.archive?.path==first.path,model.backups.count==3 else {throw Failure("stale list")}
         print("PASS folder change, raw APORT, damaged named backup, stale scan ignored")
+        model.pass = "fixture-only";model.verifyOnly();try waitForJob()
+        guard model.checkedArchive==first, model.flow.lab==nil,model.plan==nil else {throw Failure("standalone verification")}
+        _=try draw("verified",.aqua)
+        model.pass="wrong";guard model.checkedArchive==nil else {throw Failure("stale verification")}
+        print("PASS verify without library, and clear result if password changes")
         model.pass = "fixture-only";model.advance();try waitForJob()
         let library=model.flow
-        guard model.merging,model.pass.isEmpty,model.step==0,model.plan==nil,library.page==1,library.selected.isEmpty,let chat=library.rows.first(where:{$0.category=="会话"}),library.shelf.caption(chat).contains("湖边"),chat.same else {throw Failure("single-click shelf, identical session")}
+        guard model.merging,model.pass.isEmpty,model.step==0,model.plan==nil,library.page==1,library.selected.isEmpty,let chat=library.rows.first(where:{$0.category=="会话" && $0.root==".dsh"}),library.shelf.caption(chat).contains("湖边"),chat.same else {throw Failure("single-click shelf, identical session")}
         print("PASS default action browses authenticated content without a replacement plan, including identical sessions")
         _=try draw("shelf",.aqua)
+        try checkResponsive(window,root:root,label:"wide-shelf")
+        library.category="会话";library.product="WorkBuddy"
+        guard let row=library.visible.first,row.separate,library.shelf.matches(row,"访谈了 10 位") else {throw Failure("buddy session")}
+        _=try draw("workbuddy",.darkAqua)
+        try panel(ReaderPanel(m:model,flow:library,row:row),"buddy-chat",NSSize(width:716,height:532))
+        let export=try LibraryExport.run([row],into:root,sources:library.sources,progress:{_ in})
+        guard try fm.contentsOfDirectory(atPath:export.child("来源 1/会话/WorkBuddy").path).count==1 else {throw Failure("buddy export")}
+        library.product="全部工具";library.category="全部"
+        print("PASS WorkBuddy project logs become searchable and exportable conversation copies")
         try panel(ReaderPanel(m:model,flow:library,row:chat),"chat",NSSize(width:716,height:532))
         try panel(AccessChecklist(m:model),"access",NSSize(width:605,height:464))
         library.find("芦苇湾")
@@ -255,7 +279,7 @@ import SwiftUI
         guard model.health?.repair?.count==1,model.repairReceipt==nil,model.environmentPage==2 else {throw Failure("recheck mutated patch")}
         print("PASS version drift, one previewable repair, recheck without applying or running a client")
         model.reset(); model.restore = false; model.step = 3
-        model.inventory=reference;model.resultURL = sample; model.result = "备份已通过回读校验\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\n请携带 AgentPort 1.93 和所需 ZIP，密码分开保管。授权与系统工具需单独核对。\n\n"+sample.lastPathComponent
+        model.inventory=reference;model.resultURL = sample; model.result = "已从最终 ZIP 试还原并校验通过\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\n请携带 AgentPort 1.94 和所需 ZIP，密码分开保管。授权与系统工具需单独核对。\n\n"+sample.lastPathComponent
         _ = try draw("complete-dark",.darkAqua)
         model.back()
         guard model.step == 0 && model.pass.isEmpty && model.resultURL == nil else { throw Failure("incomplete reset") }

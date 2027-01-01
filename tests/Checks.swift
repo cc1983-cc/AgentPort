@@ -37,6 +37,7 @@ import Foundation
         }
         func trace(_ name: String, _ phases: [TransferUpdate.Phase]) throws {
             let values = events.map(\.fraction)
+            for (a,b) in Swift.zip(values,values.dropFirst()) where a>b {print("BACKTRACK",a,b)}
             try expect(values.last == 1 && values.dropLast().allSatisfy { $0 >= 0 && $0 < 1 } && values == values.sorted(), name + "进度单调且仅完成时到 100%")
             try expect(phases.allSatisfy { stage in events.contains { $0.phase == stage } }, name + "阶段完整")
             print(name,events.count,"events",Set(events.map(\.percent)).count,"distinct percentages")
@@ -106,14 +107,17 @@ import Foundation
         try expect(try fm.contentsOfDirectory(atPath:out.path).count == 1,"取消后清理未完成的套件")
         try expect(try readPack(file,password:pass,progress:track) == report,"预览报告与源一致")
         try trace("预览",[.verify,.done])
-        try reject("错误密码") { _ = try readPack(file,password:"wrong",progress:noop) }
+        try reject("错误密码只提示首块认证失败","[A02]") { _ = try readPack(file,password:"wrong",progress:noop) }
         let damaged = out.child("broken.aport")
         var blob = try Data(contentsOf:file)
         try expect(blob.range(of:Data("0.4.0-rc.2".utf8)) == nil,"备份文件未明文暴露客户端版本")
         try expect(blob.range(of:small) == nil && blob.count < bytes.count,"加密与压缩")
         blob[320] ^= 1; try blob.write(to:damaged)
         try reject("篡改密文") { _ = try readPack(damaged,password:pass,progress:noop) }
-        blob[320] ^= 1; try blob.dropLast(1).write(to:damaged)
+        blob[320] ^= 1
+        blob[blob.count-1] ^= 1;try blob.write(to:damaged)
+        try reject("尾块认证失败不同于密码错误","[A03]") { _ = try readPack(damaged,password:pass,progress:noop) }
+        blob[blob.count-1] ^= 1; try blob.dropLast(1).write(to:damaged)
         let bad = RestorePlan(home:dest,file:damaged,report:report,tag:timestamp())
         try reject("截断包还原","不完整") { _ = try bad.run(password:pass,app:app,beforeCommit:{},progress:noop) }
         try expect(try Data(contentsOf:dest.child(".dsh/old")) == small && !fm.fileExists(atPath:bad.work.path),"坏包不改原件，且清理暂存")
@@ -160,7 +164,18 @@ import Foundation
         try reject("纯数据 ZIP 仍要求强度下限","8 个字符") { _=try makeDelivery(selected,home:src,parent:portable,app:app,password:"bad",progress:noop) }
         try reject("首次复制应用后、发布前取消","取消") { _=try makeDelivery(selected,home:src,parent:portable,app:app,password:pass,beforePublish:{ throw Failure("取消") },progress:noop) }
         try expect(try fm.contentsOfDirectory(atPath:portable.path).isEmpty,"首次发布前中断不留应用或压缩包")
+        var trialSeen=false
+        try reject("实际试还原中断不发布","停止试还原") {
+            _=try makeDelivery(selected,home:src,parent:portable,app:app,password:pass,progress:{u in
+                if u.label.hasPrefix("试还原"),u.stats.files>0 {
+                    trialSeen=try fm.contentsOfDirectory(atPath:src.path).contains{$0.hasPrefix(".ap-t-")}
+                    throw Failure("停止试还原")
+                }
+            })
+        }
+        try expect(try trialSeen && fm.contentsOfDirectory(atPath:portable.path).isEmpty && !fm.contentsOfDirectory(atPath:src.path).contains{$0.hasPrefix(".AgentPort-") || $0.hasPrefix(".ap-t-")},"明文只在本机私有目录短暂展开，中断后无残留")
         let (zip,summary)=try makeDelivery(selected,home:src,parent:portable,app:app,password:pass,progress:track)
+        try expect(summary.overview.totals==summary.stats && events.contains{$0.label.hasPrefix("试还原") && $0.total==summary.stats},"最终 ZIP 试还原使用真实文件数和字节总量")
         try expect(events.contains { $0.label == "复制同行应用" },"第一次异目录保存时复制独立应用")
         try trace("ZIP 备份",[.scan,.pack,.verify,.copy,.done])
         let external=portable.child("AgentPort.app")
@@ -221,15 +236,15 @@ import Foundation
         let (_,excluded)=try makeDelivery(discover(newSource),home:newSource,parent:redirected,app:appInSource,password:pass,progress:noop)
         try expect(excluded.stats.files==1 && excluded.stats.skipped==1 && excluded.stats.bytes==small.count,"工作区内改名的运行应用也不会进入加密数据")
         events=[]
-        let conflict=base.child("Collision"), alt=conflict.child("AgentPort 1.93.app")
+        let conflict=base.child("Collision"), alt=conflict.child("AgentPort 1.94.app")
         try set(conflict,"AgentPort.app/Contents/Info.plist",small)
         _=try makeDelivery(selected,home:src,parent:conflict,app:app,password:pass,progress:noop)
         try expect(try Data(contentsOf:conflict.child("AgentPort.app/Contents/Info.plist"))==small && command("/usr/bin/codesign",["--verify","--strict","--all-architectures",alt.path]) && companionURL(for:app,in:conflict)==alt,"旧应用不改动，另存并复用有版本号的同行应用")
         let blocked=base.child("Occupied");try mkdirPrivate(blocked)
         try fm.createSymbolicLink(at:blocked.child("AgentPort.app"),withDestinationURL:app)
-        try set(blocked,"AgentPort 1.93.app",small)
+        try set(blocked,"AgentPort 1.94.app",small)
         try reject("文件与符号链接同时占位时拒绝覆盖","占用") { _=try makeDelivery(selected,home:src,parent:blocked,app:app,password:pass,progress:noop) }
-        try expect(try Data(contentsOf:blocked.child("AgentPort 1.93.app"))==small && fm.destinationOfSymbolicLink(atPath:blocked.child("AgentPort.app").path)==app.path && fm.contentsOfDirectory(atPath:blocked.path).count==2,"占位文件和链接均未改变，未产生临时文件")
+        try expect(try Data(contentsOf:blocked.child("AgentPort 1.94.app"))==small && fm.destinationOfSymbolicLink(atPath:blocked.child("AgentPort.app").path)==app.path && fm.contentsOfDirectory(atPath:blocked.path).count==2,"占位文件和链接均未改变，未产生临时文件")
         let race=base.child("Race");try mkdirPrivate(race)
         try reject("发布时目标应用被抢占，禁止覆盖") { _=try makeDelivery(selected,home:src,parent:race,app:app,password:pass,beforePublish:{try set(race,"AgentPort.app",small)},progress:noop) }
         try expect(try Data(contentsOf:race.child("AgentPort.app"))==small && fm.contentsOfDirectory(atPath:race.path)==["AgentPort.app"],"并发写入的应用不被覆盖，未发布残缺压缩包")
@@ -263,7 +278,7 @@ import Foundation
         try expect(try info(emptyDSH.child(desktop+"node_modules"))==nil && info(emptyDSH.child(work+"/.venv"))==nil && Data(contentsOf:emptyDSH.child(work+"/deliverables/proof.txt"))==small,"空白目标可还原轻量包中的交付物，确实不含依赖")
         try set(dsh,desktop+mod+"package.json",Data(#"{"name":"example-plugin-192","version":"2.0.0"}"#.utf8))
         try reject("插件版本在预览后改变时禁止发布","预览") {_=try makeDelivery(items,home:dsh,parent:carry,app:app,password:pass,flavor:.environment,reviewedInventory:inventory,progress:noop)}
-        for version in ["1.0","1.1","1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91","1.92"] {
+        for version in ["1.0","1.1","1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91","1.92","1.93"] {
             let legacy = base.deletingLastPathComponent().child(version+"/legacy.aport")
             if !fm.fileExists(atPath:legacy.path) { continue }
             let fresh = base.child("NewMac"+version); try mkdirPrivate(fresh)
@@ -276,7 +291,7 @@ import Foundation
             }
             let oldReport = try readPack(legacy,password:"fixture-only",progress:noop)
             let oldRows = reader.compare(oldReport.overview)
-            try expect(oldRows.first?.source == (["1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91","1.92"].contains(version) ? "未检测到" : "旧包未记录") && oldRows.risk != nil && oldReport.overview.inventory == nil,"\(version) 旧包不误判为版本一致")
+            try expect(oldRows.first?.source == (["1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91","1.92","1.93"].contains(version) ? "未检测到" : "旧包未记录") && oldRows.risk != nil && oldReport.overview.inventory == nil,"\(version) 旧包不误判为版本一致")
             let oldPlan = RestorePlan(home:fresh,file:legacy,report:oldReport,tag:timestamp())
             let oldCopy = try oldPlan.run(password:"fixture-only",app:app,beforeCommit:{},progress:noop)
             try expect(try oldCopy == nil && Data(contentsOf:fresh.child(".dsh/sessions/example.json")) == Data("旧版模拟会话".utf8),"还原 \(version) 生成的旧版备份到空白主目录")
