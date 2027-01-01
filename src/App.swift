@@ -2,13 +2,27 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+#if UI_TEST
+let home = URL(fileURLWithPath:CommandLine.arguments[1]).child("Demo")
+let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
+#else
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
-private let accent = Color(red: 0.07, green: 0.37, blue: 0.81)
-private let ink = Color(red: 0.08, green: 0.15, blue: 0.24)
-private let muted = Color(red: 0.34, green: 0.40, blue: 0.49)
-private let pale = Color(red: 0.94, green: 0.96, blue: 0.985)
-private let stroke = Color.black.opacity(0.09)
+#endif
+private func adaptive(_ light: Int, _ dark: Int) -> Color {
+    Color(nsColor: NSColor(name:nil) { appearance in
+        let rgb = appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? dark : light
+        return NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha:1)
+    })
+}
+private let accent = adaptive(0x125ECD,0x79B9FF)
+private let primaryButton = adaptive(0x125ECD,0x2169C6)
+private let ink = adaptive(0x14263D,0xF0F4FC)
+private let muted = adaptive(0x57667D,0xB2C1D7)
+private let pale = adaptive(0xEFF5FC,0x24344A)
+private let surface = adaptive(0xFFFFFF,0x1B2432)
+private let canvas = adaptive(0xF9FAFD,0x0F151F)
+private let stroke = adaptive(0xDBE3EE,0x354458)
 
 private func warning(_ ids: [String]) throws {
     var names = Set<String>()
@@ -25,22 +39,26 @@ private func warning(_ ids: [String]) throws {
     if !active.isEmpty { throw Failure("请先用 ⌘Q 完全退出以下应用，再重试：\n\n" + Set(active).sorted().joined(separator: "、") + "\n\n也请停止相关命令行任务和后台服务。只关闭窗口可能不会退出应用。") }
 }
 
-private final class Job {
+final class Job {
     let cancel = Progress(totalUnitCount: 1)
     var last: TimeInterval = 0
+    var phase: TransferUpdate.Phase?
     func sink(_ model: Model) -> ProgressSink {
-        { [self] label, stats in
+        { [self] update in
             if cancel.isCancelled { throw Failure("操作已取消。") }
             let now = ProcessInfo.processInfo.systemUptime
-            if now - last > 0.16 {
-                last = now
-                DispatchQueue.main.async { model.status = label; model.detail = stats.text }
+            if now - last > 0.10 || phase != update.phase {
+                last = now; phase = update.phase
+                DispatchQueue.main.async {
+                    guard model.job === self else { return }
+                    model.status = update.phase.rawValue; model.update = update
+                }
             }
         }
     }
 }
 
-private struct Group: Identifiable {
+struct Group: Identifiable {
     let id: String, name: String, sources: [Source]
     var symbol: String {
         switch id {
@@ -63,7 +81,7 @@ private struct Group: Identifiable {
     }
 }
 
-private final class Model: ObservableObject {
+final class Model: ObservableObject {
     @Published var restore = false
     @Published var groups: [Group] = []
     @Published var selected: Set<String> = []
@@ -74,7 +92,7 @@ private final class Model: ObservableObject {
     @Published var plan: RestorePlan?
     @Published var preview = [String]()
     @Published var status = ""
-    @Published var detail = ""
+    @Published var update: TransferUpdate?
     @Published var job: Job?
     @Published var committing = false
     @Published var message = ""
@@ -123,7 +141,7 @@ private final class Model: ObservableObject {
         if p.runModal() == .OK, let url = p.url { reset(); archive = url }
     }
     func perform(_ title: String, _ task: @escaping (Job) throws -> (() -> Void)) {
-        let j = Job(); job = j; status = title; detail = "请保持设备供电，不要断开硬盘"; committing = false
+        let j = Job(); job = j; status = title; update = nil; committing = false
         DispatchQueue.global(qos:.userInitiated).async { [self] in
             let activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiated, .idleSystemSleepDisabled], reason:"AgentPort 迁移")
             defer { ProcessInfo.processInfo.endActivity(activity) }
@@ -183,15 +201,71 @@ private final class Model: ObservableObject {
 private extension View {
     func panel() -> some View {
         self.padding(19).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-            .background(.white,in:RoundedRectangle(cornerRadius:17)).overlay(RoundedRectangle(cornerRadius:17).stroke(stroke))
-            .shadow(color:ink.opacity(0.035),radius:6,y:3)
+            .background(surface,in:RoundedRectangle(cornerRadius:17)).overlay(RoundedRectangle(cornerRadius:17).stroke(stroke))
+            .shadow(color:.black.opacity(0.055),radius:6,y:3)
     }
     func input() -> some View {
         self.textFieldStyle(.plain).padding(.horizontal,12).frame(height:37).background(pale.opacity(0.7),in:RoundedRectangle(cornerRadius:8)).overlay(RoundedRectangle(cornerRadius:8).stroke(stroke))
     }
 }
-private struct Root: View {
-    @StateObject private var m = Model()
+private struct TransferCard: View {
+    @ObservedObject var m: Model
+    let job: Job
+    private func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file) }
+    private var counts: String {
+        guard let u = m.update else { return "正在准备数据" }
+        if let total = u.total { return "\(u.stats.files) / \(total.files) 个文件" }
+        return "\(u.stats.files) 个文件"
+    }
+    private var amount: String {
+        guard let u = m.update else { return "" }
+        if let total = u.total { return "\(size(u.stats.bytes)) / \(size(total.bytes))" }
+        return size(u.stats.bytes)
+    }
+    private var icon: String {
+        switch m.update?.phase {
+        case .scan: return "folder.badge.questionmark"
+        case .verify: return "checkmark.shield.fill"
+        case .extract, .commit: return "arrow.down.doc.fill"
+        case .done: return "checkmark.circle.fill"
+        default: return "shippingbox.fill"
+        }
+    }
+    var body: some View {
+        let fraction = m.update?.fraction ?? 0
+        VStack(alignment:.leading,spacing:16) {
+            HStack(spacing:12) {
+                Image(systemName:icon).font(.system(size:20)).foregroundStyle(accent)
+                    .frame(width:44,height:44).background(pale,in:RoundedRectangle(cornerRadius:12))
+                VStack(alignment:.leading,spacing:4) {
+                    Text(m.status).font(.system(size:17,weight:.semibold))
+                    Text(m.update?.label ?? "请稍候").foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer()
+                Text("\(m.update?.percent ?? 0)%").font(.system(size:28,weight:.bold,design:.rounded)).monospacedDigit().foregroundStyle(accent)
+            }
+            VStack(spacing:9) {
+                GeometryReader { g in
+                    ZStack(alignment:.leading) {
+                        Capsule().fill(stroke)
+                        Capsule().fill(LinearGradient(colors:[primaryButton,adaptive(0x2E99F2,0x67CFFF)],startPoint:.leading,endPoint:.trailing))
+                            .frame(width:g.size.width * fraction).animation(.easeOut(duration:0.12),value:fraction)
+                    }
+                }.frame(height:10).accessibilityElement().accessibilityLabel("总进度").accessibilityValue("\(m.update?.percent ?? 0)%")
+                HStack { Text(counts); Spacer(); Text(amount) }.monospacedDigit().foregroundStyle(muted).font(.system(size:12))
+            }
+            Divider()
+            HStack {
+                Label(m.committing && !job.cancel.isCancelled ? "切换目录期间请勿退出" : "请保持硬盘连接", systemImage:"externaldrive").font(.system(size:12)).foregroundStyle(muted)
+                Spacer()
+                Button(job.cancel.isCancelled ? "正在取消…" : "取消操作") { job.cancel.cancel(); m.committing = true }.disabled(m.committing)
+            }
+        }.padding(25).frame(width:442).background(surface,in:RoundedRectangle(cornerRadius:19))
+            .overlay(RoundedRectangle(cornerRadius:19).stroke(stroke)).shadow(color:.black.opacity(0.22),radius:20,y:8)
+    }
+}
+struct Root: View {
+    @ObservedObject var m: Model
     func heading(_ label: String, _ icon: String) -> some View {
         Label(label,systemImage:icon).font(.system(size:16,weight:.semibold)).foregroundStyle(ink)
     }
@@ -288,13 +362,13 @@ private struct Root: View {
             Spacer(minLength:2)
             note(m.restore ? "还原前请退出对应工具。旧数据会保留在主目录，自选目录单独导入。请按需重新登录。" : "请先退出所选工具和命令行任务。含本地配置、插件、任务与会话；不迁移钥匙串和部分登录文件。", "info.circle")
             Button { m.start() } label: {
-                Label(m.restore ? (m.plan == nil ? "校验并预览" : "一键还原") : "一键备份", systemImage:m.restore ? "arrow.down.to.line" : "arrow.up.to.line").font(.system(size:15,weight:.semibold)).frame(maxWidth:.infinity).frame(height:43).foregroundStyle(.white).background(m.ready ? accent : accent.opacity(0.42),in:RoundedRectangle(cornerRadius:11))
+                Label(m.restore ? (m.plan == nil ? "校验并预览" : "一键还原") : "一键备份", systemImage:m.restore ? "arrow.down.to.line" : "arrow.up.to.line").font(.system(size:15,weight:.semibold)).frame(maxWidth:.infinity).frame(height:43).foregroundStyle(.white).background(m.ready ? primaryButton : primaryButton.opacity(0.55),in:RoundedRectangle(cornerRadius:11))
             }.buttonStyle(.plain).disabled(!m.ready)
         }.panel()
     }
     var body: some View {
         ZStack {
-            LinearGradient(colors:[pale,Color(red:0.975,green:0.98,blue:0.993)],startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
+            LinearGradient(colors:[pale,canvas],startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
             VStack(spacing:17) {
                 HStack(spacing:12) {
                     Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:54,height:54)
@@ -316,13 +390,10 @@ private struct Root: View {
                 }.font(.system(size:12))
             }.padding(.horizontal,26).padding(.top,12).padding(.bottom,18).disabled(m.job != nil)
             if let job = m.job {
-                Color.black.opacity(0.2).ignoresSafeArea()
-                VStack(spacing:16) {
-                    ProgressView(); Text(m.status).font(.headline); Text(m.detail).foregroundStyle(muted)
-                    Button(job.cancel.isCancelled ? "正在取消…" : "取消操作") { job.cancel.cancel(); m.committing = true }.disabled(m.committing)
-                }.padding(32).frame(width:365).background(.white,in:RoundedRectangle(cornerRadius:18)).shadow(radius:18)
+                Color.black.opacity(0.34).ignoresSafeArea()
+                TransferCard(m:m, job:job)
             }
-        }.frame(width:850,height:600).foregroundStyle(ink).tint(accent).preferredColorScheme(.light)
+        }.frame(width:850,height:600).foregroundStyle(ink).tint(accent)
         .onChange(of:m.job != nil) { busy in
             Delegate.busy = busy
             NSApp.windows.first(where: { $0.title == "AgentPort" })?.standardWindowButton(.closeButton)?.isEnabled = !busy
@@ -350,9 +421,12 @@ private class Delegate: NSObject, NSApplicationDelegate {
         return .terminateNow
     }
 }
+#if !UI_TEST
 @main struct AgentPort: App {
+    @StateObject private var model = Model()
     @NSApplicationDelegateAdaptor(Delegate.self) private var delegate
     var body: some Scene {
-        Window("AgentPort",id:"main") { Root() }.windowResizability(.contentSize)
+        Window("AgentPort",id:"main") { Root(m:model) }.windowResizability(.contentSize)
     }
 }
+#endif

@@ -1,4 +1,4 @@
-# AgentPort 1.0
+# AgentPort 1.1
 
 macOS 13+ 原生 SwiftUI 工具，不需要第三方依赖或网络服务。最终用户只需解压发布包。操作方法及限制见随包《使用说明》。
 
@@ -8,11 +8,15 @@ macOS 13+ 原生 SwiftUI 工具，不需要第三方依赖或网络服务。最�
 
 ```bash
 bash build.sh
-swiftc -O src/Archive.swift src/Engine.swift src/Transfer.swift tests/Checks.swift -o build/Checks
-build/Checks release/AgentPort.app
+bash tests/run.sh
+bash tests/views.sh
+# 可选：提供 1.0 的源码目录，先生成旧格式样本再由 1.1 还原
+bash tests/run.sh ../AgentPort
 ```
 
-构建生成双架构应用、临时签名和发布 ZIP。测试在系统临时目录内创建模拟的两套主目录，使用命令行参数指定的应用包作为复制样本，不读取真实 Agent 配置。测试覆盖压缩、篡改和截断检测、源目录冲突、错误密码、切换故障回滚、路径和内部链接、取消清理以及复制后的签名校验。
+构建生成双架构应用、临时签名和发布 ZIP。测试需 macOS 自带的 sandbox-exec，测试进程禁止网络、真实主目录数据读取和临时测试目录外的文件写入。测试会刻意尝试读取和追加项目中专门创建的边界探针，两次 Operation not permitted 属于预期。回归测试在临时目录内建立模拟主目录，以发布 ZIP 解压后的应用为复制样本，验证压缩、损坏检测、目录冲突、密码错误、切换故障回滚、链接、取消清理、进度单调性与签名。界面测试使用离屏 SwiftUI 组件，按窗口外观验证浅色和深色变化，不修改系统外观，渲染结果位于 build/previews。UI_TEST 只用于测试，发布版本不包含模拟主目录入口。
+
+总体进度不是剩余时间。备份按目录扫描（0–5%）、文件打包（5–75%）、回读校验（75–98%）、生成套件（98–100%）分段，处理量为数据字节数加每个文件 4096 单位元数据工作量。独立校验根据实际消费的加密帧占包大小的比例推进。还原解压最多 96%，完成目录切换后才到 100%。
 
 ## 格式和维护
 

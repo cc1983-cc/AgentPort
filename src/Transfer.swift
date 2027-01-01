@@ -21,11 +21,13 @@ func makeKit(_ sources: [Source], home: URL, parent: URL, app: URL, password: St
     let file = tmp.child(name + ".aport")
     let report = try pack(sources, home: home, output: file, password: password, progress: progress)
     _ = try readPack(file, password: password, expected: report, progress: progress)
-    try progress("正在复制应用", report.stats)
+    try progress(TransferUpdate(.copy, "正在复制应用", report.stats, report.stats, 0.98))
     try fm.copyItem(at: app, to: tmp.child("AgentPort.app"))
     let help = app.child("Contents/Resources/使用说明.txt")
     if fm.fileExists(atPath: help.path) { try fm.copyItem(at: help, to: tmp.child("使用说明.txt")) }
+    try progress(TransferUpdate(.copy, "正在保存迁移包", report.stats, report.stats, 0.99))
     try moveNew(tmp, kit); finished = true
+    try? progress(TransferUpdate(.done, "已保存迁移包", report.stats, report.stats, 1))
     return (kit, report)
 }
 
@@ -54,7 +56,7 @@ struct RestorePlan {
     }
     private func checkParents(_ dest: URL, create: Bool) throws {
         var path = home
-        guard dest.within(home), dest != home else { throw corrupt }
+        guard dest.within(home), dest != home else { throw Failure("目标不在允许的主目录内，已停止还原。") }
         for component in dest.pathComponents.dropFirst(home.pathComponents.count).dropLast() {
             path = path.child(component)
             if let st = try info(path) {
@@ -68,7 +70,7 @@ struct RestorePlan {
         var keepWork = false
         defer { if !keepWork { try? fm.removeItem(at: work) } }
         _ = try readPack(file, password: password, expected: report, staging: work, progress: progress)
-        try progress("正在准备切换", report.stats)
+        try progress(TransferUpdate(.commit, "正在检查还原目标", report.stats, report.stats, 0.96))
         let lines = try inspect(app: app)
         try beforeCommit()
         try mkdirPrivate(recovery)
@@ -77,13 +79,19 @@ struct RestorePlan {
         var old = [Int](), applied = [Int]()
         do {
             let note = lines.enumerated().map { "\($0.offset)  →  \($0.element)" }.joined(separator: "\n")
-            try ("退出所有相关应用后，按编号将旧文件或目录放回对应位置。新建项没有旧副本。\n\n" + note).write(to: log, atomically: true, encoding: .utf8)
+            // Complete the recovery map in the private folder before any swap.
+            // Foundation's atomic writer may otherwise use a different volume's scratch area.
+            let map = try createFile(log)
+            try map.write(contentsOf:Data(("退出所有相关应用后，按编号将旧文件或目录放回对应位置。新建项没有旧副本。\n\n" + note).utf8))
+            try map.synchronize(); try map.close()
             for (i, dest) in paths.enumerated() {
                 try checkParents(dest, create: true)
                 if try info(dest) != nil {
                     try moveNew(dest, recovery.child(String(i))); old.append(i)
                 }
                 try moveNew(work.child(String(i)), dest); applied.append(i)
+                // After commit begins, a cancellation must never interrupt the swap.
+                try? progress(TransferUpdate(.commit, "已切换 \(i+1)/\(paths.count) 处", report.stats, report.stats, 0.96 + 0.03 * Double(i+1) / Double(paths.count)))
             }
         } catch {
             var failed = false
@@ -100,6 +108,7 @@ struct RestorePlan {
             try? fm.removeItem(at: log); try? fm.removeItem(at: recovery)
             throw Failure("还原中止，已回滚。\n" + error.localizedDescription)
         }
+        try? progress(TransferUpdate(.done, "已还原全部目录", report.stats, report.stats, 1))
         if old.isEmpty { try? fm.removeItem(at: log); try? fm.removeItem(at: recovery); return nil }
         return recovery
     }

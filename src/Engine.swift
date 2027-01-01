@@ -22,8 +22,18 @@ let catalog = Dictionary(uniqueKeysWithValues: products.flatMap { product in pro
 extension URL {
     func child(_ path: String) -> URL { appendingPathComponent(path, isDirectory: false) }
     func within(_ root: URL) -> Bool {
-        let a = standardizedFileURL.path.lowercased(), b = root.standardizedFileURL.path.lowercased()
-        return a == b || a.hasPrefix(b + "/") || b == "/"
+        // Keep this check lexical. standardizedFileURL may strip /private from
+        // existing paths but not from their as-yet nonexistent children.
+        func components(_ url: URL) -> [String] {
+            var result = [String]()
+            for part in url.path.lowercased().split(separator:"/") {
+                if part == ".." { _ = result.popLast() }
+                else if part != "." { result.append(String(part)) }
+            }
+            if result.count > 1, result[0] == "private", ["tmp","var","etc"].contains(result[1]) { result.removeFirst() }
+            return result
+        }
+        return components(self).starts(with:components(root))
     }
 }
 func info(_ url: URL) throws -> stat? {
@@ -80,7 +90,21 @@ private struct Entry: Codable {
     let kind: String, name: String
     var size: Int64 = 0, permissions: UInt16 = 0, modified: Double = 0, link: String = ""
 }
-typealias ProgressSink = (String, Stats) throws -> Void
+struct TransferUpdate {
+    enum Phase: String { case scan = "统计范围", pack = "加密打包", verify = "完整性校验", copy = "生成迁移包", extract = "解压数据", commit = "切换目录", done = "已完成" }
+    let phase: Phase, label: String, stats: Stats, total: Stats?, fraction: Double
+    init(_ phase: Phase, _ label: String, _ stats: Stats, _ total: Stats?, _ fraction: Double) {
+        self.phase = phase; self.label = label; self.stats = stats; self.total = total
+        self.fraction = min(1, max(0, fraction))
+    }
+    var percent: Int { Int((fraction * 100).rounded(.down)) }
+}
+typealias ProgressSink = (TransferUpdate) throws -> Void
+private extension Stats {
+    // Small and empty files also incur per-file I/O and metadata work.
+    var units: Double { Double(bytes) + 4096 * Double(files) }
+    func ratio(to total: Stats) -> Double { min(1, units / max(1, total.units)) }
+}
 
 private let ignored: Set<String> = ["Cookies", "Cookies-journal", "Login Data", "Login Data-journal", "SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort", "lockfile", ".DS_Store", ".credentials.yaml", ".credentials.json", "relay-device-credentials.json", "auth.json", "oauth_creds.json", "keyblob", "login-device-nonce"]
 private func excluded(_ root: String, _ name: String, _ depth: Int) -> Bool {
@@ -105,26 +129,33 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, progress
     try checkSources(inputs, output: output.deletingLastPathComponent())
     let meta = Overview(ids: inputs.map(\.id), date: Date(), origin: home.path)
     try meta.validate()
-    let w = try PackWriter(output, password)
-    var complete = false
-    defer { if !complete { try? fm.removeItem(at: output) } }
-    try w.record(meta)
     var stats = Stats()
+    var total = Stats(), rootIndex = 0
+    var writer: PackWriter?
     func visit(_ url: URL, root: String, depth: Int) throws {
         guard depth < 256, let st = try info(url) else { throw Failure("文件消失或层级过深：\(url.path)。请退出相关程序后重试。") }
         let name = depth == 0 ? "root" : url.lastPathComponent
         guard safeName(name) else { throw Failure("文件名无效：\(url.path)") }
-        try progress("正在打包 · \(catalog[root]?.name ?? root)", stats)
+        let title = catalog[root]?.name ?? String(root.dropFirst(6))
+        func tick() throws {
+            if writer == nil {
+                try progress(TransferUpdate(.scan, "\(title) · 第 \(rootIndex+1)/\(inputs.count) 处", stats, nil, 0.05 * Double(rootIndex) / Double(inputs.count)))
+            } else {
+                try progress(TransferUpdate(.pack, title, stats, total, 0.05 + 0.70 * stats.ratio(to: total)))
+            }
+        }
+        try tick()
         let kind = st.st_mode & S_IFMT
         let date = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
         if kind == S_IFDIR {
-            try w.record(Entry(kind: "d", name: name, modified: date))
+            try writer?.record(Entry(kind: "d", name: name, modified: date))
             for item in try fm.contentsOfDirectory(atPath: url.path) {
                 if excluded(root, item, depth+1) { stats.skipped += 1; continue }
                 try autoreleasepool { try visit(url.child(item), root: root, depth: depth+1) }
             }
-            try w.record(Entry(kind: "end", name: ""))
+            try writer?.record(Entry(kind: "end", name: ""))
         } else if kind == S_IFREG {
+            guard let w = writer else { stats.bytes += st.st_size; stats.files += 1; return }
             let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
             guard fd >= 0 else { throw Failure("无法读取 \(url.path)：\(String(cString: strerror(errno)))") }
             let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -144,7 +175,7 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, progress
                     try w.append(chunk)
                 }
                 left -= Int64(n); stats.bytes += Int64(n)
-                if left > 0 { try progress("正在打包大文件", stats) }
+                if left > 0 { try tick() }
             }
             guard unchanged() else { throw changed }
             stats.files += 1
@@ -156,10 +187,22 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, progress
                 target = String(repeating: "../", count: depth-1) + target.dropFirst(src.url.path.count+1)
             }
             guard safeLink(target, depth: depth-1) else { stats.skipped += 1; return }
-            try w.record(Entry(kind: "l", name: name, link: target)); stats.files += 1
+            try writer?.record(Entry(kind: "l", name: name, link: target)); stats.files += 1
         } else { stats.skipped += 1 }
     }
+    for (i, src) in inputs.enumerated() {
+        rootIndex = i; try visit(src.url, root: src.id, depth: 0)
+    }
+    total = stats; stats = Stats()
+    try progress(TransferUpdate(.pack, "准备加密", stats, total, 0.05))
+    let w = try PackWriter(output, password)
+    writer = w
+    var complete = false
+    defer { if !complete { try? fm.removeItem(at: output) } }
+    try w.record(meta)
     for src in inputs { try visit(src.url, root: src.id, depth: 0) }
+    guard stats.files == total.files, stats.bytes == total.bytes else { throw Failure("扫描后文件数量或大小发生变化，请退出相关程序后重试。") }
+    try progress(TransferUpdate(.pack, "正在写入最后一块数据", stats, total, 0.75))
     try w.record(stats); try w.finish(); complete = true
     return Report(overview: meta, stats: stats)
 }
@@ -176,10 +219,15 @@ func readPack(_ file: URL, password: String, expected: Report? = nil, staging: U
     try meta.validate()
     if let expected, expected.overview != meta { throw Failure("备份已改变，请重新校验。") }
     var stats = Stats()
-    let label = staging == nil ? "正在校验" : "正在解压"
+    var label = ""
+    func tick() throws {
+        let ratio = expected.map { stats.ratio(to: $0.stats) } ?? r.fraction
+        let fraction = staging != nil ? 0.96 * ratio : (expected == nil ? 0.99 * ratio : 0.75 + 0.23 * ratio)
+        try progress(TransferUpdate(staging == nil ? .verify : .extract, label, stats, expected?.stats, fraction))
+    }
     func readEntry(_ e: Entry, _ url: URL?, depth: Int) throws {
         guard depth < 256, safeName(e.name), e.size >= 0, abs(e.modified) < 1e12 else { throw corrupt }
-        try progress(label, stats)
+        try tick()
         switch e.kind {
         case "d":
             if let url { try mkdirPrivate(url) }
@@ -200,7 +248,7 @@ func readPack(_ file: URL, password: String, expected: Report? = nil, staging: U
                     try dest?.write(contentsOf: data)
                 }
                 left -= Int64(n); stats.bytes += Int64(n)
-                if left > 0 { try progress(label, stats) }
+                if left > 0 { try tick() }
             }
             try dest?.close()
             if let url { try fm.setAttributes([.posixPermissions: Int(e.permissions & 0o755) | 0o600], ofItemAtPath: url.path) }
@@ -214,6 +262,7 @@ func readPack(_ file: URL, password: String, expected: Report? = nil, staging: U
         if let url { try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: e.modified)], ofItemAtPath: url.path) }
     }
     for (i, id) in meta.ids.enumerated() {
+        label = catalog[id]?.name ?? String(id.dropFirst(6))
         let e: Entry = try r.record()
         let isFile = id.hasPrefix("Library/Preferences/") || id == ".claude.json"
         guard e.name == "root", e.kind == (isFile ? "f" : "d") else { throw corrupt }
@@ -224,5 +273,6 @@ func readPack(_ file: URL, password: String, expected: Report? = nil, staging: U
     try r.finish()
     let result = Report(overview: meta, stats: recorded)
     if let expected, result != expected { throw Failure("备份已改变，请重新校验。") }
+    if expected == nil && staging == nil { try progress(TransferUpdate(.done, "校验通过", recorded, recorded, 1)) }
     return result
 }

@@ -96,6 +96,13 @@ final class PackReader {
     let stream: FileHandle
     private let header: Data, secret: SymmetricKey
     private var pending = Data(), cursor = 0, index: UInt64 = 0
+    private let length: Double
+    private var completed = 0, frameSize = 0
+    // Account for cached but not yet consumed bytes within a decrypted frame.
+    var fraction: Double {
+        let ratio = pending.isEmpty ? 0 : Double(cursor) / Double(pending.count)
+        return min(1, (Double(completed) + Double(frameSize) * ratio) / length)
+    }
     private let decoder = JSONDecoder()
     private static func exact(_ stream: FileHandle, _ n: Int) throws -> Data {
         if n == 0 { return Data() }
@@ -104,7 +111,11 @@ final class PackReader {
     }
     init(_ file: URL, _ password: String) throws {
         stream = try FileHandle(forReadingFrom: file)
+        var st = stat()
+        guard fstat(stream.fileDescriptor, &st) == 0, st.st_size > 0 else { throw corrupt }
+        length = Double(st.st_size)
         header = try Self.exact(stream, magic.count + 32)
+        completed = header.count
         guard header.starts(with: magic) else { throw Failure("请选择 AgentPort 生成的 .aport 备份包。") }
         secret = try key(password, Data(header.suffix(32)))
     }
@@ -117,6 +128,8 @@ final class PackReader {
         guard let plain = try? AES.GCM.open(box, using: secret, authenticating: header + lengths) else { throw corrupt }
         pending = n == m ? plain : transform(plain, size: n + 1, encode: false)
         guard pending.count == n else { throw corrupt }
+        completed += frameSize
+        frameSize = m + 24
         index += 1
         cursor = 0
     }

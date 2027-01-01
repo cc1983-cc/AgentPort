@@ -1,15 +1,24 @@
 import Foundation
 
 @main struct Checks {
-    static func main() throws {
-        let base = fm.temporaryDirectory.child("AgentPort-Fixture-" + UUID().uuidString)
+    static func main() {
+        setbuf(stdout,nil)
+        do { try verify() } catch { print("FAILED",error); exit(1) }
+    }
+    static func verify() throws {
+        guard CommandLine.arguments.count == 3 else { throw Failure("请运行 bash tests/run.sh") }
+        let base = URL(fileURLWithPath:CommandLine.arguments[2]).child("AgentPort-Fixture-" + UUID().uuidString)
         try mkdirPrivate(base)
         defer { try? fm.removeItem(at: base) }
         let src = base.child("Alice"), dest = base.child("Bob"), out = base.child("USB")
-        let app = CommandLine.arguments.count > 1 ? URL(fileURLWithPath:CommandLine.arguments[1]) : base.child("AgentPort.app")
+        let app = URL(fileURLWithPath:CommandLine.arguments[1])
         for u in [src,dest,out] { try mkdirPrivate(u) }
-        if CommandLine.arguments.count == 1 { try mkdirPrivate(app) }
-        let pass = "样例迁移🪴2027", noop: ProgressSink = { _,_ in }
+        let pass = "样例迁移🪴2027", noop: ProgressSink = { _ in }
+        var events = [TransferUpdate]()
+        let track: ProgressSink = {
+            if events.last?.phase != $0.phase { print("PHASE",$0.phase, $0.stats) }
+            events.append($0)
+        }
         func set(_ root: URL, _ path: String, _ data: Data) throws {
             let u = root.child(path)
             try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -19,11 +28,21 @@ import Foundation
             guard try truth() else { throw Failure(label) }
             print("PASS",label)
         }
-        func reject(_ label: String, _ f: () throws -> Void) throws {
-            do { try f() } catch { print("PASS",label); return }
+        func reject(_ label: String, _ reason: String = "", _ f: () throws -> Void) throws {
+            do { try f() } catch {
+                guard reason.isEmpty || error.localizedDescription.contains(reason) else { throw error }
+                print("PASS",label); return
+            }
             throw Failure("未拒绝："+label)
         }
-        let bytes = Data((0..<2300000).map { _ in UInt8.random(in: 0...255) }) + Data(repeating: 7, count: 3_000_000)
+        func trace(_ name: String, _ phases: [TransferUpdate.Phase]) throws {
+            let values = events.map(\.fraction)
+            try expect(values.last == 1 && values.dropLast().allSatisfy { $0 >= 0 && $0 < 1 } && values == values.sorted(), name + "进度单调且仅完成时到 100%")
+            try expect(phases.allSatisfy { stage in events.contains { $0.phase == stage } }, name + "阶段完整")
+            print(name,events.count,"events",Set(events.map(\.percent)).count,"distinct percentages")
+            events = []
+        }
+        let bytes = Data((0..<2300000).map { _ in UInt8.random(in: 0...255) }) + Data(repeating: 7, count: 32_000_000)
         let small = Data("中文任务 #1".utf8)
         try set(src,".dsh/sessions/中文 # 100%.json",small)
         try set(src,".dsh/profiles/desktop/node_modules/module/exec",small)
@@ -36,6 +55,7 @@ import Foundation
         try set(src,".workbuddy/tasks/000.db",bytes)
         try set(src,support+"DoubaoWork/Default/IndexedDB/data",small)
         try set(src,".codex/skills/empty",Data())
+        for i in 0..<512 { try set(src,".codex/sessions/\(i).jsonl",small) }
         try set(src,"Library/Preferences/com.openai.codex.plist", small)
         try set(src,"extra/data",small)
         try set(dest,".dsh/old",small)
@@ -43,7 +63,9 @@ import Foundation
         try expect(inputs.count == 6,"四款工具、偏好文件和扩展目录识别")
         try reject("密码太短") { _ = try makeKit(inputs,home:src,parent:out,app:app,password:"123",progress:noop) }
         try reject("递归输出") { try checkSources(inputs, output:src.child(".dsh")) }
-        let (kit, report) = try makeKit(inputs,home:src,parent:out,app:app,password:pass,progress:noop)
+        let (kit, report) = try makeKit(inputs,home:src,parent:out,app:app,password:pass,progress:track)
+        try expect(events.contains { $0.phase == .pack && $0.stats.bytes > 1048576 && $0.stats.bytes < bytes.count && $0.total == report.stats },"分块打包期间持续提供已处理量与总量")
+        try trace("备份",[.scan,.pack,.verify,.copy,.done])
         let file = kit.child(kit.lastPathComponent + ".aport")
         try expect(report.stats.skipped == 3 && fm.fileExists(atPath:kit.child("AgentPort.app").path),"便携套件与跳过计数")
         if CommandLine.arguments.count > 1 {
@@ -52,8 +74,10 @@ import Foundation
             try check.run(); check.waitUntilExit()
             try expect(check.terminationStatus == 0 && fm.fileExists(atPath:kit.child("使用说明.txt").path),"真实随包 App 副本签名及说明")
         }
-        try reject("取消打包") { _ = try makeKit(inputs,home:src,parent:out,app:app,password:pass,progress:{ _,_ in throw Failure("取消") }) }
+        try reject("取消打包", "取消") { _ = try makeKit(inputs,home:src,parent:out,app:app,password:pass,progress:{ if $0.phase == .pack && $0.fraction > 0.2 { throw Failure("取消") } }) }
         try expect(try fm.contentsOfDirectory(atPath:out.path).count == 1,"取消后清理未完成的套件")
+        try expect(try readPack(file,password:pass,progress:track) == report,"预览报告与源一致")
+        try trace("预览",[.verify,.done])
         try reject("错误密码") { _ = try readPack(file,password:"wrong",progress:noop) }
         let damaged = out.child("broken.aport")
         var blob = try Data(contentsOf:file)
@@ -62,15 +86,21 @@ import Foundation
         try reject("篡改密文") { _ = try readPack(damaged,password:pass,progress:noop) }
         blob[320] ^= 1; try blob.dropLast(1).write(to:damaged)
         let bad = RestorePlan(home:dest,file:damaged,report:report,tag:timestamp())
-        try reject("截断包还原") { _ = try bad.run(password:pass,app:app,beforeCommit:{},progress:noop) }
+        try reject("截断包还原","不完整") { _ = try bad.run(password:pass,app:app,beforeCommit:{},progress:noop) }
         try expect(try Data(contentsOf:dest.child(".dsh/old")) == small && !fm.fileExists(atPath:bad.work.path),"坏包不改原件，且清理暂存")
         let plan = RestorePlan(home:dest,file:file,report:report,tag:timestamp())
-        try reject("还原包在目标内") { _ = try plan.inspect(app:dest.child(".dsh/app")) }
-        try reject("故障注入：第二项切换失败") {
+        try expect(try plan.inspect(app:app).count == inputs.count && URL(fileURLWithPath:"/private/tmp/test/missing").within(URL(fileURLWithPath:"/tmp/test")), "新旧目录混合及 /private/tmp 路径别名")
+        try reject("还原中途取消","取消") { _ = try plan.run(password:pass,app:app,beforeCommit:{},progress:{ if $0.fraction > 0.2 { throw Failure("取消") } }) }
+        try expect(try Data(contentsOf:dest.child(".dsh/old")) == small && !fm.fileExists(atPath:plan.work.path),"取消后原件未改且没有暂存残留")
+        try reject("还原包在目标内","将被替换") { _ = try plan.inspect(app:dest.child(".dsh/app")) }
+        try reject("故障注入：第二项切换失败","不能移动到") {
             _ = try plan.run(password:pass,app:app,beforeCommit:{ try fm.removeItem(at:plan.work.child("1")) },progress:noop)
         }
         try expect(try Data(contentsOf:dest.child(".dsh/old")) == small,"多目录失败自动回滚")
-        guard let recovery = try plan.run(password:pass,app:app,beforeCommit:{},progress:noop) else { throw Failure("旧副本丢失") }
+        guard let recovery = try plan.run(password:pass,app:app,beforeCommit:{},progress:track) else { throw Failure("旧副本丢失") }
+        try trace("还原",[.extract,.commit,.done])
+        try expect(try (0..<512).allSatisfy { try Data(contentsOf:dest.child(".codex/sessions/\($0).jsonl")) == small },"512 个会话文件逐一核对")
+        try expect(try Data(contentsOf:src.child(".workbuddy/tasks/000.db")) == bytes && Data(contentsOf:src.child(".dsh/sessions/中文 # 100%.json")) == small,"测试源文件未被改变")
         try expect(try Data(contentsOf:recovery.child("0/old")) == small,"旧内容保留")
         try expect(try Data(contentsOf:dest.child(".workbuddy/tasks/000.db")) == bytes,"跨分块大文件逐字节还原")
         try expect(try Data(contentsOf:dest.child(".dsh/sessions/中文 # 100%.json")) == small,"跨用户与中文路径")
@@ -78,12 +108,24 @@ import Foundation
         try expect(try info(dest.child(".dsh/outside")) == nil && info(dest.child(".dsh/.credentials.yaml")) == nil,"跳过越界链接及独立凭据")
         try expect(try Data(contentsOf:plan.targets.last!.child("data")) == small,"自选目录隔离导入")
         try reject("非法归档根路径") { try Overview(ids:["extra:../escape"],date:Date(),origin:"test").validate() }
-        try reject("目标上层目录是符号链接") {
+        try reject("目标上层目录是符号链接","目标上层") {
             let linked = base.child("Linked"); try mkdirPrivate(linked)
             try fm.createSymbolicLink(at:linked.child("Library"),withDestinationURL:dest)
             _ = try RestorePlan(home:linked,file:file,report:report,tag:timestamp()).inspect(app:app)
         }
         try reject("伪造跨层文件名") { if !safeName("../escape") { throw corrupt } }
+        let zero = base.child("Empty"); try mkdirPrivate(zero)
+        try set(zero,"empty.txt",Data())
+        _ = try makeKit([Source(id:"extra:Empty",url:zero)],home:src,parent:out,app:app,password:pass,progress:track)
+        try trace("零字节文件",[.scan,.pack,.verify,.copy,.done])
+        let legacy = base.deletingLastPathComponent().child("legacy.aport")
+        if fm.fileExists(atPath:legacy.path) {
+            let fresh = base.child("NewMac"); try mkdirPrivate(fresh)
+            let oldReport = try readPack(legacy,password:"fixture-only",progress:noop)
+            let oldPlan = RestorePlan(home:fresh,file:legacy,report:oldReport,tag:timestamp())
+            let oldCopy = try oldPlan.run(password:"fixture-only",app:app,beforeCommit:{},progress:noop)
+            try expect(try oldCopy == nil && Data(contentsOf:fresh.child(".dsh/sessions/example.json")) == Data("旧版模拟会话".utf8),"还原 1.0 生成的旧版备份到空白主目录")
+        }
         print("ALL PASSED")
     }
 }
