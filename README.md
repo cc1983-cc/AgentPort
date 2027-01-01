@@ -6,7 +6,9 @@
 
 把旧 Mac 上的 Agent 本地资料打成加密备份，在新 Mac 上挑选需要的内容。也可以只找回上周的一段会话或某个文件，不必把整台机器还原到过去。
 
-**下载**：在本仓库的 **Releases → v1.95b → Assets** 选择 `AgentPort-1.95b-Mac.zip`。请勿把 GitHub 自动生成的 Source code 当成应用。运行包为本地临时签名，未获 Apple 公证；请核对来源与[文件指纹](docs/CHECKSUMS.md)，不要关闭系统保护。
+**[下载 macOS 通用版 · 1.95b（4.55 MB）](https://github.com/cc1983-cc/AgentPort/releases/download/v1.95b/AgentPort-1.95b-Mac.zip)**　·　[正式版与校验清单](https://github.com/cc1983-cc/AgentPort/releases/tag/v1.95b)　·　[原始源码包](https://github.com/cc1983-cc/AgentPort/releases/download/v1.95b/AgentPort-1.95b-Source.zip)　·　[历史版本标签](https://github.com/cc1983-cc/AgentPort/tags)
+
+解压 Mac 运行包即可取得应用。请勿把 GitHub 自动生成的 Source code 当成应用。运行包为本地临时签名，未获 Apple 公证；请核对来源与[文件指纹](docs/CHECKSUMS.md)，不要关闭系统保护。
 
 [图文指南](docs/GUIDE.md) · [更新日志](CHANGELOG.md) · [1.95b 发布说明](docs/releases/v1.95b.md) · [构建与测试](docs/DEVELOPMENT.md) · [安全与隐私](SECURITY.md)
 
