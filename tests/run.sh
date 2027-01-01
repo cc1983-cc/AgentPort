@@ -7,7 +7,7 @@ echo "Test root: $root"
 trap 'if [[ "$root" == /private/tmp/AgentPort-Lab.???????? && ! -L "$root" ]]; then rm -rf -- "$root"; fi' EXIT
 mkdir "$root/home" "$root/tmp"
 ditto -x -k AgentPort-Mac.zip "$root/kit"
-swiftc -O src/{Archive,Engine,Transfer}.swift tests/Checks.swift -o "$root/Checks"
+swiftc -O -DTEST_FIXTURES src/{Archive,Engine,Transfer,Versions}.swift tests/Checks.swift -o "$root/Checks"
 profile="$PWD/tests/isolated.sb"
 run() (
   cd "$root"
@@ -16,8 +16,13 @@ run() (
 )
 printf 'boundary' > build/boundary-probe
 run /bin/sh -c 'if /usr/bin/wc -c < "$1" || (printf forbidden >> "$1"); then exit 1; fi; echo "PASS isolation canary: read and write denied"' sh "$PWD/build/boundary-probe"
-if [[ -n "${1:-}" ]]; then
-  swiftc -O "$1"/src/{Archive,Engine,Transfer}.swift tests/Legacy.swift -o "$root/Legacy"
-  run "$root/Legacy" "$root"
-fi
+for old in "$@"; do
+  case "$old" in
+    *1.1*) version=1.1; flags=(-DOLD11) ;;
+    *) version=1.0; flags=(-DOLD10) ;;
+  esac
+  mkdir "$root/$version"
+  swiftc -O "${flags[@]}" "$old"/src/{Archive,Engine,Transfer}.swift tests/Legacy.swift -o "$root/$version/Legacy"
+  run "$root/$version/Legacy" "$root/$version"
+done
 run "$root/Checks" "$root/kit/AgentPort.app" "$root"

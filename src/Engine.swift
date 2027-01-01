@@ -74,8 +74,14 @@ func discover(_ home: URL) -> [Source] {
 }
 struct Overview: Codable, Equatable {
     let ids: [String], date: Date, origin: String
+    // nil means an older archive; an empty map means no matching metadata was found.
+    var clients: [String:ClientVersion]? = nil
     func validate() throws {
         guard !ids.isEmpty, ids.count <= 128, Set(ids).count == ids.count else { throw corrupt }
+        if let clients {
+            let allowed = Set(ids.compactMap(clientID))
+            guard clients.allSatisfy({ allowed.contains($0.key) && $0.value.valid }) else { throw corrupt }
+        }
         for id in ids where catalog[id] == nil {
             guard id.hasPrefix("extra:"), safeName(String(id.dropFirst(6))), !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw corrupt }
         }
@@ -127,7 +133,8 @@ func checkSources(_ inputs: [Source], output: URL) throws {
 
 func pack(_ inputs: [Source], home: URL, output: URL, password: String, progress: ProgressSink) throws -> Report {
     try checkSources(inputs, output: output.deletingLastPathComponent())
-    let meta = Overview(ids: inputs.map(\.id), date: Date(), origin: home.path)
+    let ids = inputs.map(\.id)
+    let meta = Overview(ids:ids, date:Date(), origin:home.path, clients:ClientProbe(home:home).snapshot(ids))
     try meta.validate()
     var stats = Stats()
     var total = Stats(), rootIndex = 0

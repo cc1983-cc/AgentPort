@@ -59,11 +59,35 @@ import Foundation
         try set(src,"Library/Preferences/com.openai.codex.plist", small)
         try set(src,"extra/data",small)
         try set(dest,".dsh/old",small)
+        func install(_ user:URL,_ name:String,_ v:String,_ b:String) throws {
+            let data = try PropertyListSerialization.data(fromPropertyList:["CFBundleShortVersionString":v,"CFBundleVersion":b],format:.binary,options:0)
+            try set(user,"Applications/"+name+".app/Contents/Info.plist",data)
+        }
+        try install(src,"DeepSeek Harness","0.4.0-rc.2","118")
+        try install(dest,"DeepSeek Harness","0.4.0-rc.3","124")
+        try install(src,"WorkBuddy","2.4.7","228")
+        try install(dest,"WorkBuddy","2.4.7","230")
+        try install(src.child("MockSystem"),"豆包工作","1.6.0","79")
+        try install(src,"Codex","26.110.12345","549")
+        try install(dest,"Codex","26.110.12345","549")
+        try install(src,"Cursor","3.5","44")
+        let reader = ClientProbe(home:src)
+        try expect(reader.snapshot(["WorkBuddy","Documents/Codex","Documents/deepseek-harness/default-workspace"]).count == 3,"仅选工作区也关联对应客户端")
+        try set(src,".local/lib/node_modules/@google/gemini-cli/package.json",Data(#"{"name":"@google/gemini-cli","version":"2.13.0"}"#.utf8))
+        try expect(reader.snapshot([".gemini"])["gemini"]?.text == "CLI 2.13.0","只读 npm 元数据获取 CLI 版本")
         let inputs = discover(src) + [Source(id:"extra:custom",url:src.child("extra"))]
         try expect(inputs.count == 6,"四款工具、偏好文件和扩展目录识别")
         try reject("密码太短") { _ = try makeKit(inputs,home:src,parent:out,app:app,password:"123",progress:noop) }
         try reject("递归输出") { try checkSources(inputs, output:src.child(".dsh")) }
         let (kit, report) = try makeKit(inputs,home:src,parent:out,app:app,password:pass,progress:track)
+        let recorded = report.overview.clients ?? [:]
+        try expect(recorded.count == 4 && recorded["cursor"] == nil && recorded["doubao"]?.version == "1.6.0","只收录所选客户端、去重并识别中文应用名")
+        try expect(recorded["dsh"]?.text == "0.4.0-rc.2 (118)","保留预发布版本和构建号")
+        let rows = ClientProbe(home:dest).compare(report.overview)
+        try expect(rows.map(\.status) == [.changed,.build,.unknown,.same],"区分主版本变化、构建号变化、未安装及版本一致")
+        try expect(rows.risk?.contains("可能不兼容") == true && reader.compare(report.overview).risk == nil,"不同版本显示风险，相同版本无误报")
+        try reject("拒绝与备份范围无关的客户端版本") { try Overview(ids:[".dsh"],date:Date(),origin:"",clients:recorded).validate() }
+        try reject("拒绝含控制字符的客户端版本") { try Overview(ids:[".dsh"],date:Date(),origin:"",clients:["dsh":ClientVersion(version:"1.2\n3")]).validate() }
         try expect(events.contains { $0.phase == .pack && $0.stats.bytes > 1048576 && $0.stats.bytes < bytes.count && $0.total == report.stats },"分块打包期间持续提供已处理量与总量")
         try trace("备份",[.scan,.pack,.verify,.copy,.done])
         let file = kit.child(kit.lastPathComponent + ".aport")
@@ -81,6 +105,7 @@ import Foundation
         try reject("错误密码") { _ = try readPack(file,password:"wrong",progress:noop) }
         let damaged = out.child("broken.aport")
         var blob = try Data(contentsOf:file)
+        try expect(blob.range(of:Data("0.4.0-rc.2".utf8)) == nil,"备份文件未明文暴露客户端版本")
         try expect(blob.range(of:small) == nil && blob.count < bytes.count,"加密与压缩")
         blob[320] ^= 1; try blob.write(to:damaged)
         try reject("篡改密文") { _ = try readPack(damaged,password:pass,progress:noop) }
@@ -118,13 +143,16 @@ import Foundation
         try set(zero,"empty.txt",Data())
         _ = try makeKit([Source(id:"extra:Empty",url:zero)],home:src,parent:out,app:app,password:pass,progress:track)
         try trace("零字节文件",[.scan,.pack,.verify,.copy,.done])
-        let legacy = base.deletingLastPathComponent().child("legacy.aport")
-        if fm.fileExists(atPath:legacy.path) {
-            let fresh = base.child("NewMac"); try mkdirPrivate(fresh)
+        for version in ["1.0","1.1"] {
+            let legacy = base.deletingLastPathComponent().child(version+"/legacy.aport")
+            if !fm.fileExists(atPath:legacy.path) { continue }
+            let fresh = base.child("NewMac"+version); try mkdirPrivate(fresh)
             let oldReport = try readPack(legacy,password:"fixture-only",progress:noop)
+            let oldRows = reader.compare(oldReport.overview)
+            try expect(oldRows.first?.source == "旧包未记录" && oldRows.risk != nil,"\(version) 旧包不误判为版本一致")
             let oldPlan = RestorePlan(home:fresh,file:legacy,report:oldReport,tag:timestamp())
             let oldCopy = try oldPlan.run(password:"fixture-only",app:app,beforeCommit:{},progress:noop)
-            try expect(try oldCopy == nil && Data(contentsOf:fresh.child(".dsh/sessions/example.json")) == Data("旧版模拟会话".utf8),"还原 1.0 生成的旧版备份到空白主目录")
+            try expect(try oldCopy == nil && Data(contentsOf:fresh.child(".dsh/sessions/example.json")) == Data("旧版模拟会话".utf8),"还原 \(version) 生成的旧版备份到空白主目录")
         }
         print("ALL PASSED")
     }
