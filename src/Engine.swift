@@ -1,0 +1,228 @@
+import Foundation
+
+struct Product: Identifiable {
+    let id: String, name: String, paths: [String], apps: [String]
+    init(_ id: String, _ name: String, _ paths: [String], _ apps: [String]) {
+        self.id = id; self.name = name; self.paths = paths; self.apps = apps
+    }
+}
+let support = "Library/Application Support/"
+let products = [
+    Product("dsh", "DeepSeek Harness", [".dsh", support + "@deepseek-ai/dsh-desktop", support + "DeepSeek Harness", "Library/Preferences/com.deepseek.dsh.plist"], ["DeepSeek Harness"]),
+    Product("buddy", "WorkBuddy", [".workbuddy", support + "WorkBuddy", support + "com.tencent.workbuddy.mac", "Library/Preferences/com.tencent.workbuddy.mac.plist"], ["WorkBuddy"]),
+    Product("doubao", "豆包工作", [support + "DoubaoWork", support + "Doubao Work", ".doubaowork", "DoubaoWork"], ["DoubaoWork", "Doubao Work", "豆包工作"]),
+    Product("codex", "Codex", [".codex", support + "Codex", support + "com.openai.codex", "Library/Preferences/com.openai.codex.plist"], ["Codex"]),
+    Product("projects", "默认工作区", ["Documents/deepseek-harness/default-workspace", "WorkBuddy", "Documents/Codex"], ["DeepSeek Harness", "WorkBuddy", "Codex"]),
+    Product("doubaoDesktop", "豆包桌面版", [support + "Doubao", "Doubao"], ["Doubao", "豆包"]),
+    Product("claude", "Claude Code", [".claude", ".claude.json"], ["Claude"]),
+    Product("cursor", "Cursor", [".cursor", support + "Cursor/User"], ["Cursor"]),
+    Product("gemini", "Gemini CLI", [".gemini"], ["Gemini"])
+]
+let catalog = Dictionary(uniqueKeysWithValues: products.flatMap { product in product.paths.map { ($0, product) } })
+extension URL {
+    func child(_ path: String) -> URL { appendingPathComponent(path, isDirectory: false) }
+    func within(_ root: URL) -> Bool {
+        let a = standardizedFileURL.path.lowercased(), b = root.standardizedFileURL.path.lowercased()
+        return a == b || a.hasPrefix(b + "/") || b == "/"
+    }
+}
+func info(_ url: URL) throws -> stat? {
+    var st = stat()
+    if lstat(url.path, &st) == 0 { return st }
+    if errno == ENOENT { return nil }
+    throw Failure("无法检查 \(url.path)：\(String(cString: strerror(errno)))")
+}
+func safeName(_ s: String) -> Bool {
+    !s.isEmpty && s != "." && s != ".." && !s.contains("/") && !s.contains("\0") && s.utf8.count <= 1024
+}
+private func safeLink(_ link: String, depth: Int) -> Bool {
+    guard !link.hasPrefix("/"), !link.isEmpty, !link.contains("\0") else { return false }
+    var level = depth
+    var descended = false
+    for component in link.split(separator: "/") {
+        // A preceding named component can itself be a symlink. Never count it
+        // as a real directory that would make a later '..' safe.
+        if component == ".." {
+            guard !descended else { return false }
+            level -= 1
+        } else if component != "." { descended = true }
+        if level < 0 { return false }
+    }
+    return true
+}
+struct Source: Identifiable {
+    let id: String, url: URL
+    var group: String { catalog[id]?.id ?? id }
+    var title: String { catalog[id]?.name ?? url.lastPathComponent }
+}
+func discover(_ home: URL) -> [Source] {
+    products.flatMap { product in product.paths.compactMap { path -> Source? in
+        let url = home.child(path)
+        guard (try? info(url)) != nil else { return nil }
+        return Source(id: path, url: url)
+    }}
+}
+struct Overview: Codable, Equatable {
+    let ids: [String], date: Date, origin: String
+    func validate() throws {
+        guard !ids.isEmpty, ids.count <= 128, Set(ids).count == ids.count else { throw corrupt }
+        for id in ids where catalog[id] == nil {
+            guard id.hasPrefix("extra:"), safeName(String(id.dropFirst(6))), !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw corrupt }
+        }
+    }
+}
+struct Stats: Codable, Equatable {
+    var files = 0, bytes: Int64 = 0, skipped = 0
+    var text: String { "\(files) 个文件 · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+}
+struct Report: Equatable { let overview: Overview, stats: Stats }
+private struct Entry: Codable {
+    let kind: String, name: String
+    var size: Int64 = 0, permissions: UInt16 = 0, modified: Double = 0, link: String = ""
+}
+typealias ProgressSink = (String, Stats) throws -> Void
+
+private let ignored: Set<String> = ["Cookies", "Cookies-journal", "Login Data", "Login Data-journal", "SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort", "lockfile", ".DS_Store", ".credentials.yaml", ".credentials.json", "relay-device-credentials.json", "auth.json", "oauth_creds.json", "keyblob", "login-device-nonce"]
+private func excluded(_ root: String, _ name: String, _ depth: Int) -> Bool {
+    if ignored.contains(name) && (catalog[root]?.id != "projects" && catalog[root] != nil || name != "lockfile") { return true }
+    if root == ".workbuddy" && depth == 1 && ["auth", "security", "machine-id"].contains(name) { return true }
+    if name.hasSuffix(".aport") || name == "AgentPort.app" { return true }
+    return false
+}
+
+func checkSources(_ inputs: [Source], output: URL) throws {
+    let out = output.resolvingSymlinksInPath()
+    var seen = [URL]()
+    for src in inputs {
+        let url = src.url.resolvingSymlinksInPath()
+        guard !out.within(url) else { throw Failure("请把备份存到所选目录之外，例如下载文件夹或移动硬盘。") }
+        guard !seen.contains(where: { url.within($0) || $0.within(url) }) else { throw Failure("所选目录有重复或嵌套，请只保留上层目录。") }
+        seen.append(url)
+    }
+}
+
+func pack(_ inputs: [Source], home: URL, output: URL, password: String, progress: ProgressSink) throws -> Report {
+    try checkSources(inputs, output: output.deletingLastPathComponent())
+    let meta = Overview(ids: inputs.map(\.id), date: Date(), origin: home.path)
+    try meta.validate()
+    let w = try PackWriter(output, password)
+    var complete = false
+    defer { if !complete { try? fm.removeItem(at: output) } }
+    try w.record(meta)
+    var stats = Stats()
+    func visit(_ url: URL, root: String, depth: Int) throws {
+        guard depth < 256, let st = try info(url) else { throw Failure("文件消失或层级过深：\(url.path)。请退出相关程序后重试。") }
+        let name = depth == 0 ? "root" : url.lastPathComponent
+        guard safeName(name) else { throw Failure("文件名无效：\(url.path)") }
+        try progress("正在打包 · \(catalog[root]?.name ?? root)", stats)
+        let kind = st.st_mode & S_IFMT
+        let date = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
+        if kind == S_IFDIR {
+            try w.record(Entry(kind: "d", name: name, modified: date))
+            for item in try fm.contentsOfDirectory(atPath: url.path) {
+                if excluded(root, item, depth+1) { stats.skipped += 1; continue }
+                try autoreleasepool { try visit(url.child(item), root: root, depth: depth+1) }
+            }
+            try w.record(Entry(kind: "end", name: ""))
+        } else if kind == S_IFREG {
+            let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+            guard fd >= 0 else { throw Failure("无法读取 \(url.path)：\(String(cString: strerror(errno)))") }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? file.close() }
+            var current = stat()
+            func unchanged() -> Bool {
+                fstat(fd, &current) == 0 && current.st_ino == st.st_ino && current.st_dev == st.st_dev && current.st_size == st.st_size && current.st_mtimespec.tv_sec == st.st_mtimespec.tv_sec && current.st_mtimespec.tv_nsec == st.st_mtimespec.tv_nsec
+            }
+            let changed = Failure("文件正在变化：\(url.path)。请退出相关程序后重试。")
+            guard unchanged() else { throw changed }
+            try w.record(Entry(kind: "f", name: name, size: st.st_size, permissions: st.st_mode & 0o777, modified: date))
+            var left = st.st_size
+            while left > 0 {
+                let n = Int(min(left, 1 << 20))
+                try autoreleasepool {
+                    guard let chunk = try file.read(upToCount: n), chunk.count == n else { throw changed }
+                    try w.append(chunk)
+                }
+                left -= Int64(n); stats.bytes += Int64(n)
+                if left > 0 { try progress("正在打包大文件", stats) }
+            }
+            guard unchanged() else { throw changed }
+            stats.files += 1
+        } else if depth == 0 {
+            throw Failure("数据根目录是链接或特殊文件：\(url.path)。请改为手动选择真实目录。")
+        } else if kind == S_IFLNK {
+            var target = try fm.destinationOfSymbolicLink(atPath: url.path)
+            if target.hasPrefix("/"), let src = inputs.first(where: { $0.id == root }), target.hasPrefix(src.url.path + "/") {
+                target = String(repeating: "../", count: depth-1) + target.dropFirst(src.url.path.count+1)
+            }
+            guard safeLink(target, depth: depth-1) else { stats.skipped += 1; return }
+            try w.record(Entry(kind: "l", name: name, link: target)); stats.files += 1
+        } else { stats.skipped += 1 }
+    }
+    for src in inputs { try visit(src.url, root: src.id, depth: 0) }
+    try w.record(stats); try w.finish(); complete = true
+    return Report(overview: meta, stats: stats)
+}
+
+func mkdirPrivate(_ url: URL) throws {
+    guard mkdir(url.path, 0o700) == 0 else { throw Failure("无法新建目录 \(url.path)：\(String(cString: strerror(errno)))") }
+}
+
+// Decode into a newly created private staging area only. Directory boundaries
+// are structural, not paths from the archive. Existing entries are never opened.
+func readPack(_ file: URL, password: String, expected: Report? = nil, staging: URL? = nil, progress: ProgressSink) throws -> Report {
+    let r = try PackReader(file, password)
+    let meta: Overview = try r.record()
+    try meta.validate()
+    if let expected, expected.overview != meta { throw Failure("备份已改变，请重新校验。") }
+    var stats = Stats()
+    let label = staging == nil ? "正在校验" : "正在解压"
+    func readEntry(_ e: Entry, _ url: URL?, depth: Int) throws {
+        guard depth < 256, safeName(e.name), e.size >= 0, abs(e.modified) < 1e12 else { throw corrupt }
+        try progress(label, stats)
+        switch e.kind {
+        case "d":
+            if let url { try mkdirPrivate(url) }
+            while true {
+                let item: Entry = try r.record()
+                if item.kind == "end" { break }
+                guard safeName(item.name) else { throw corrupt }
+                try autoreleasepool { try readEntry(item, url?.child(item.name), depth: depth+1) }
+            }
+        case "f":
+            let dest = try url.map(createFile)
+            defer { try? dest?.close() }
+            var left = e.size
+            while left > 0 {
+                let n = Int(min(left, 1 << 20))
+                try autoreleasepool {
+                    let data = try r.take(n)
+                    try dest?.write(contentsOf: data)
+                }
+                left -= Int64(n); stats.bytes += Int64(n)
+                if left > 0 { try progress(label, stats) }
+            }
+            try dest?.close()
+            if let url { try fm.setAttributes([.posixPermissions: Int(e.permissions & 0o755) | 0o600], ofItemAtPath: url.path) }
+            stats.files += 1
+        case "l":
+            guard depth > 0, safeLink(e.link, depth: depth-1) else { throw corrupt }
+            if let url { try fm.createSymbolicLink(atPath: url.path, withDestinationPath: e.link) }
+            stats.files += 1; return
+        default: throw corrupt
+        }
+        if let url { try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: e.modified)], ofItemAtPath: url.path) }
+    }
+    for (i, id) in meta.ids.enumerated() {
+        let e: Entry = try r.record()
+        let isFile = id.hasPrefix("Library/Preferences/") || id == ".claude.json"
+        guard e.name == "root", e.kind == (isFile ? "f" : "d") else { throw corrupt }
+        try readEntry(e, staging?.child(String(i)), depth: 0)
+    }
+    let recorded: Stats = try r.record()
+    guard recorded.files == stats.files, recorded.bytes == stats.bytes, recorded.skipped >= 0 else { throw corrupt }
+    try r.finish()
+    let result = Report(overview: meta, stats: recorded)
+    if let expected, result != expected { throw Failure("备份已改变，请重新校验。") }
+    return result
+}

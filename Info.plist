@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.agentport.migration</string>
+<key>CFBundleName</key><string>AgentPort</string>
+<key>CFBundleDisplayName</key><string>AgentPort</string>
+<key>CFBundleExecutable</key><string>AgentPort</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>AgentPort.icns</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSDocumentsFolderUsageDescription</key><string>用于迁移你勾选的 Agent 工作区。</string>
+<key>NSDownloadsFolderUsageDescription</key><string>用于保存或读取你的便携备份包。</string>
+<key>NSRemovableVolumesUsageDescription</key><string>用于向移动硬盘写入或读取迁移包。</string>
+</dict></plist>
