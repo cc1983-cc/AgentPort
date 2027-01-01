@@ -10,7 +10,7 @@ trap 'if is_fixture; then rm -rf -- "${root:?}"; fi' EXIT
 echo "Merge test root: $root"
 mkdir "$root/home" "$root/tmp" "$root/AgentPort.app"
 swiftc -DTEST_FIXTURES -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
-  src/{Archive,Engine,Transfer,Versions,Merge}.swift tests/MergeChecks.swift -o "$root/Checks"
+  src/{Archive,Engine,Transfer,Versions,Delivery,Portable,Merge}.swift tests/MergeChecks.swift -o "$root/Checks"
 profile="$PWD/tests/isolated.sb"
 (
   cd "$root"

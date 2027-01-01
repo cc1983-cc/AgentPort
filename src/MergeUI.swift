@@ -54,7 +54,7 @@ final class MergeFlow: ObservableObject {
     }
     func chooseFile() {
         let p = NSOpenPanel(); p.prompt="选择备份包"; p.allowsMultipleSelection=false
-        if let t = UTType(filenameExtension:"aport") { p.allowedContentTypes=[t] }
+        p.allowedContentTypes=archiveTypes; p.directoryURL=bundle.deletingLastPathComponent()
         if p.runModal() == .OK { file=p.url; password="" }
     }
     func add(_ m:Model) {
@@ -120,7 +120,7 @@ final class MergeFlow: ObservableObject {
                 }
             },progress:j.sink(m))
             self.lab?.close()
-            return { self.reset(); self.result=receipt; self.page=4; m.detect() }
+            return { self.reset(); self.result=receipt; self.page=4; m.audit=postflight(ids,home:home); m.detect() }
         }
     }
 }
@@ -163,7 +163,7 @@ struct MergeWizard:View {
             Text("一个包可挑选迁移，多个包可一起合并").font(.system(size:17,weight:.semibold))
             HStack(spacing:12) {
                 Button { flow.chooseFile() } label: {
-                    HStack { Image(systemName:"doc.zipper"); Text(flow.file?.lastPathComponent ?? "选择 .aport 备份包").lineLimit(1).truncationMode(.middle); Spacer(); Image(systemName:"chevron.down") }.input().contentShape(Rectangle())
+                    HStack { Image(systemName:"doc.zipper"); Text(flow.file?.lastPathComponent ?? "选择 ZIP 或 .aport 备份包").lineLimit(1).truncationMode(.middle); Spacer(); Image(systemName:"chevron.down") }.input().contentShape(Rectangle())
                 }.buttonStyle(.plain).foregroundStyle(accent).help(flow.file?.path ?? "选择备份包")
                 if flow.file != nil { Button { flow.file=nil; flow.password="" } label: { Image(systemName:"xmark.circle") }.buttonStyle(.plain).help("取消待添加的文件") }
                 SecureField("这个包的密码",text:$flow.password).input().frame(width:210).onSubmit { flow.add(m) }
@@ -311,6 +311,7 @@ struct MergeWizard:View {
                 Text("另存 \(r.saved) 个版本，保留 \(r.replaced) 份本机原件。请查看合并记录，并在客户端中核对任务和会话。")
                 Text(r.folder.path).foregroundStyle(muted).textSelection(.enabled)
                 note("旧设备和备份包未作改动。任务需手动检查目标和时间后再启用，避免重复运行。")
+                AuditButton(m:m)
             }
             Spacer()
         }.frame(maxWidth:.infinity)

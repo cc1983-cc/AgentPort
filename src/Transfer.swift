@@ -4,7 +4,7 @@ func timestamp() -> String {
     let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd-HHmmss"
     return f.string(from: Date()) + "-" + UUID().uuidString.prefix(5)
 }
-private func moveNew(_ src: URL, _ dst: URL) throws {
+func moveNew(_ src: URL, _ dst: URL) throws {
     guard renamex_np(src.path, dst.path, UInt32(RENAME_EXCL)) == 0 else {
         throw Failure("不能移动到 \(dst.path)：\(String(cString: strerror(errno)))。请检查权限，并确保数据和主目录在同一宗卷。")
     }
@@ -69,7 +69,7 @@ struct RestorePlan {
         try mkdirPrivate(work)
         var keepWork = false
         defer { if !keepWork { try? fm.removeItem(at: work) } }
-        _ = try readPack(file, password: password, expected: report, staging: work, progress: progress)
+        _ = try readDelivery(file, home:home, password: password, expected: report, staging: work, progress: progress)
         try progress(TransferUpdate(.commit, "正在检查还原目标", report.stats, report.stats, 0.96))
         let lines = try inspect(app: app)
         try beforeCommit()

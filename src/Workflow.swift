@@ -7,10 +7,10 @@ struct Root: View {
         m.restore ? ["打开备份包", "核对客户端版本", "确认还原范围", "还原完成"] : ["选择备份内容", "设置位置与密码", "确认备份信息", "备份完成"]
     }
     private var hints: [String] {
-        m.restore ? ["选择文件并解锁", "检查兼容性", "查看新建与替换项", "检查迁移数据"] : ["选择工具和工作区", "保护迁移数据", "检查范围并打包", "拷贝到新设备"]
+        m.restore ? ["选择文件并解锁", "检查兼容性", "查看新建与替换项", "检查迁移数据"] : ["选择本机应用", "保护迁移数据", "检查范围并打包", "拷贝到新设备"]
     }
     private var next: String {
-        if m.step == 3 { return "打开文件夹" }
+        if m.step == 3 { return m.restore ? "打开文件夹" : "在访达中显示 ZIP" }
         return (m.restore ? ["校验并预览", "下一步：还原范围", "开始还原"] : ["下一步：位置与密码", "下一步：确认信息", "开始备份"])[m.step]
     }
     private var rail: some View {
@@ -42,7 +42,13 @@ struct Root: View {
                 Label("使用说明",systemImage:"questionmark.circle")
             }.buttonStyle(.plain).foregroundStyle(accent).padding(.top,13)
         }.padding(.horizontal,23).padding(.top,24).padding(.bottom,132).frame(width:236,alignment:.leading)
-            .overlay(alignment:.bottom) { Harbor().frame(height:122).clipShape(RoundedRectangle(cornerRadius:24,style:.continuous)) }
+            .overlay(alignment:.bottom) {
+                #if UI_TEST
+                Harbor(previewPhase:m.phase).frame(height:122)
+                #else
+                Harbor().frame(height:122)
+                #endif
+            }
             .enamel(.rail,24,4)
     }
     private func mode(_ restore: Bool) -> some View {
@@ -80,41 +86,49 @@ struct Root: View {
             Text(text).font(.system(size:12)).lineSpacing(4).fixedSize(horizontal:false,vertical:true).foregroundColor(warning ? caution : muted)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(13).enamel(warning ? .alert : .note,14,1.5)
     }
-    private func sourceRow(_ group: Group) -> some View {
-        let on = m.selected.contains(group.id), empty = group.sources.isEmpty
-        let custom = group.id.hasPrefix("extra:")
+    private func sourceRow(_ group: AppGroup) -> some View {
+        let on = m.selected.contains(group.id)
+        let count = group.sources.filter { !m.omitWorkspaces.contains($0.id) }.count
+        let workspace = group.sources.contains { $0.workspace && !m.omitWorkspaces.contains($0.id) }
+        let compact = m.groups.count > 6
         return Button {
             if on { m.selected.remove(group.id) } else { m.selected.insert(group.id) }
         } label: {
-            HStack(spacing:13) {
-                Tile(icon:group.symbol,style:Tile.color(group.id)).saturation(on ? 1 : 0.35)
-                VStack(alignment:.leading,spacing:4) {
-                    Text(group.name).font(.system(size:14,weight:.semibold)).lineLimit(1)
-                    Text(empty ? "未检测到本地数据" : custom ? "自选目录 · 独立导入" : "\(group.sources.count) 处数据  ·  \(group.sources[0].url.lastPathComponent)").font(.system(size:11)).foregroundStyle(muted).lineLimit(1)
-                }
-                Spacer()
-                if !empty && !custom && group.id != "projects" {
-                    Text(m.versions[group.id]?.text ?? "版本未知").font(.system(size:12)).foregroundStyle(muted).lineLimit(1).help(m.versions[group.id]?.text ?? "未获取到客户端版本")
-                }
+            HStack(spacing:11) {
+                ZStack {
+                    if let image=group.icon { Image(nsImage:image).resizable().interpolation(.high).scaledToFit().padding(2) }
+                    else { Text(group.initials).font(.system(size:16,weight:.bold,design:.rounded)).foregroundStyle(accent) }
+                }.frame(width:compact ? 42:50,height:compact ? 42:50).enamel(.card,15,2)
+                VStack(alignment:.leading,spacing:compact ? 2:5) {
+                    Text(group.name).font(.system(size:14,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.84)
+                    Text(m.versions[group.id]?.text ?? "本地数据 · 版本未知").font(.system(size:11)).foregroundStyle(muted).lineLimit(1)
+                    Text("\(count) 处数据" + (workspace ? " · 含工作区" : "")).font(.system(size:11,weight:.medium)).foregroundStyle(accent)
+                }.frame(maxWidth:.infinity,alignment:.leading)
                 Tick(selected:on)
-            }.padding(.horizontal,15).frame(height:55).enamel(on ? .picked : .card,17,2.5).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(empty).opacity(empty ? 0.62 : 1).accessibilityValue(on ? "已选" : "未选").help(group.sources.map(\.url.path).joined(separator:"\n"))
+            }.padding(.horizontal,13).frame(height:compact ? 66 : m.groups.count > 4 ? 82:98).enamel(on ? .picked : .card,17,2.5).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityValue(on ? "已选" : "未选").help(group.sources.map(\.url.path).joined(separator:"\n"))
     }
     private var sources: some View {
         VStack(spacing:10) {
             HStack(spacing:16) {
-                Text("已选 \(m.selected.count) 项，含 \(m.picked.count) 处数据").foregroundStyle(muted)
+                Text("已选 \(m.selected.count) 款应用  ·  \(m.picked.count) 处数据").foregroundStyle(muted)
                 Spacer()
                 Button(!m.active.isEmpty && m.selected.count == m.active.count ? "全不选" : "全选") { m.selected = m.selected.count == m.active.count ? [] : Set(m.active.map(\.id)) }.disabled(m.active.isEmpty)
                 Button { m.detect() } label: { Label("重新检测",systemImage:"arrow.clockwise") }.help("刷新版本并重新全选")
             }.buttonStyle(.plain).foregroundStyle(accent)
-            ScrollView {
-                VStack(spacing:10) { ForEach(m.groups) { sourceRow($0) } }.cellPadding()
+            if m.groups.isEmpty {
+                Spacer();Text("未检测到受支持的本地数据，可在备份范围里添加目录。").foregroundStyle(muted);Spacer()
+            } else {
+                let columns=Array(repeating:GridItem(.flexible(),spacing:13),count:2)
+                LazyVGrid(columns:columns,spacing:13) { ForEach(m.groups) { sourceRow($0) } }.padding(.top,3)
+                Spacer(minLength:0)
+                if m.groups.count <= 4 { note("勾选应用即可带上已识别的设置、插件、任务和会话。默认工作区里的项目与交付物随所属应用备份。") }
             }
             HStack {
-                Button { m.selectFolder(extra:true) } label: { Label("添加目录",systemImage:"plus.circle") }
+                if !m.inaccessible.isEmpty { Text("\(m.inaccessible.count) 处无法检查，请查看范围").foregroundStyle(caution) }
+                else { Text(m.extras.isEmpty ? "其他位置的交付物可在备份范围中添加" : "另含 \(m.extras.count) 个附加目录").foregroundStyle(muted) }
                 Spacer()
-                Button("查看已选位置") { m.showPaths = true }.disabled(m.picked.isEmpty)
+                Button { m.showPaths=true } label: { Label("备份范围与附加目录",systemImage:"slider.horizontal.3") }
             }.buttonStyle(.plain).foregroundStyle(accent)
         }
     }
@@ -124,11 +138,11 @@ struct Root: View {
             let location = m.restore ? m.archive?.path : m.parent.path
             Button { if m.restore { m.selectArchive() } else { m.selectFolder(extra:false) } } label: {
                 HStack {
-                    Text(location ?? "请选择 .aport 文件").lineLimit(1).truncationMode(.middle)
+                    Text(location ?? "请选择 AgentPort ZIP 或 .aport 文件").lineLimit(1).truncationMode(.middle)
                     Spacer(); Text(location == nil ? "选择文件" : "更改").foregroundStyle(accent)
                 }.input().contentShape(Rectangle())
             }.buttonStyle(.plain).help(location ?? "")
-            Text(m.restore ? "请选择可信设备生成的备份。校验只读取数据，不会替换文件。" : "请选择源目录以外的位置。将自动创建含应用、加密包和说明的文件夹。") .foregroundStyle(muted).font(.system(size:12))
+            Text(m.restore ? "可直接打开原始 ZIP，自动解包并校验，不会运行包内程序。" : "默认与 AgentPort 放在一起。单个 ZIP 含应用、说明与加密数据，文件名显示日期和应用名。") .foregroundStyle(muted).font(.system(size:12))
             Divider().padding(.vertical,5)
             Label(m.restore ? "输入备份密码" : "设置备份密码",systemImage:"lock").font(.headline)
             SecureField(m.restore ? "备份时设置的密码" : "至少 8 个字符，建议使用长密码",text:$m.pass).input()
@@ -182,7 +196,8 @@ struct Root: View {
                 if let risk = m.comparison.risk { note(risk,warning:true) }
             } else {
                 Label(m.parent.path,systemImage:"folder").lineLimit(1).truncationMode(.middle).help(m.parent.path)
-                Text("已选 \(m.selected.count) 项  ·  \(m.picked.count) 处数据  ·  已设置加密密码").foregroundStyle(muted)
+                Text(backupName(m.picked)).lineLimit(1).truncationMode(.middle).foregroundStyle(accent).help("示例名称，实际以开始时间为准")
+                Text("已选 \(m.selected.count) 款  ·  \(m.picked.count) 处数据  ·  已设置加密密码" + (m.inaccessible.isEmpty ? "" : "  ·  \(m.inaccessible.count) 处无法检查，未纳入")).foregroundStyle(m.inaccessible.isEmpty ? muted:caution)
             }
             Divider()
             let lines = m.restore ? m.preview : m.picked.map { $0.url.path }
@@ -194,7 +209,7 @@ struct Root: View {
                     }
                 }
             }
-            note(m.restore ? "请退出相关工具和命令行任务。已有目录将整体替换，不合并；旧数据保留在主目录。配置中的绝对路径可能需要手动修改。" : "请先保存工作，按 ⌘Q 退出所选工具并停止相关命令行任务。备份完成后会自动回读校验。")
+            note(m.restore ? "请退出相关工具和命令行任务。已有目录将整体替换，不合并；旧数据保留在主目录。配置中的绝对路径可能需要手动修改。" : "为避免会话与数据库不同步，请先保存工作，按 ⌘Q 退出所选应用并停止后台任务。备份后会自动回读校验。")
         }
     }
     private var completed: some View {
@@ -202,6 +217,7 @@ struct Root: View {
             Spacer()
             Tile(icon:"checkmark.seal.fill",style:.sun,size:68)
             ScrollView { Text(m.result).multilineTextAlignment(.center).lineSpacing(6).textSelection(.enabled).frame(maxWidth:.infinity) }.frame(maxHeight:230)
+            if m.restore { AuditButton(m:m) }
             Spacer()
         }
     }
@@ -249,14 +265,8 @@ struct Root: View {
             Delegate.busy = busy
             NSApp.windows.first(where: { $0.title == "AgentPort" })?.standardWindowButton(.closeButton)?.isEnabled = !busy
         }
-        .sheet(isPresented:$m.showPaths) {
-            VStack(alignment:.leading,spacing:15) {
-                Label("将备份的位置",systemImage:"folder").font(.headline)
-                ScrollView { Text(m.picked.map(\.url.path).joined(separator:"\n\n")).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }
-                Text("自选目录会导入独立文件夹，不自动覆盖原路径。配置仍可能包含敏感信息，请妥善保管。") .foregroundStyle(muted)
-                HStack { Spacer(); Button("完成") { m.showPaths = false }.keyboardShortcut(.defaultAction) }
-            }.padding(24).frame(width:580,height:420).background(surface)
-        }
+        .sheet(isPresented:$m.showPaths) { ScopeView(m:m) }
+        .sheet(isPresented:$m.showAudit) { AuditView(notes:m.audit) }
         .alert("操作未完成",isPresented:Binding(get:{ !m.message.isEmpty }, set:{ if !$0 { m.message = "" } })) { Button("知道了") {} } message: { Text(m.message) }
     }
 }

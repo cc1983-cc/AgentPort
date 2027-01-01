@@ -62,13 +62,15 @@ private func safeLink(_ link: String, depth: Int) -> Bool {
 }
 struct Source: Identifiable {
     let id: String, url: URL
-    var group: String { catalog[id]?.id ?? id }
-    var title: String { catalog[id]?.name ?? url.lastPathComponent }
+    var group: String { clientID(id) ?? id }
+    var workspace: Bool { catalog[id]?.id == "projects" }
+    var title: String { products.first(where: { $0.id == group })?.name ?? url.lastPathComponent }
 }
-func discover(_ home: URL) -> [Source] {
+func discover(_ home: URL, onError:(String)->Void = {_ in}) -> [Source] {
     products.flatMap { product in product.paths.compactMap { path -> Source? in
         let url = home.child(path)
-        guard (try? info(url)) != nil else { return nil }
+        do { guard try info(url) != nil else { return nil } }
+        catch { onError(path); return nil }
         return Source(id: path, url: url)
     }}
 }
@@ -116,7 +118,7 @@ private let ignored: Set<String> = ["Cookies", "Cookies-journal", "Login Data", 
 private func excluded(_ root: String, _ name: String, _ depth: Int) -> Bool {
     if ignored.contains(name) && (catalog[root]?.id != "projects" && catalog[root] != nil || name != "lockfile") { return true }
     if root == ".workbuddy" && depth == 1 && ["auth", "security", "machine-id"].contains(name) { return true }
-    if name.hasSuffix(".aport") || name == "AgentPort.app" { return true }
+    if name.hasSuffix(".aport") || name == "AgentPort.app" || (name.hasPrefix("AgentPort_备份_") && name.hasSuffix(".zip")) { return true }
     return false
 }
 
@@ -139,9 +141,17 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, progress
     var stats = Stats()
     var total = Stats(), rootIndex = 0
     var writer: PackWriter?
+    // Compare both walks, including empty directories and same-size changes.
+    struct Mark:Equatable {
+        let inode:ino_t, size:off_t, mode:mode_t, seconds:Int, nanos:Int
+        init(_ s:stat) { inode=s.st_ino; size=s.st_size; mode=s.st_mode; seconds=s.st_mtimespec.tv_sec; nanos=s.st_mtimespec.tv_nsec }
+    }
+    var scanned=[String:Mark]()
     func visit(_ url: URL, root: String, depth: Int) throws {
         guard depth < 256, let st = try info(url) else { throw Failure("文件消失或层级过深：\(url.path)。请退出相关程序后重试。") }
         let name = depth == 0 ? "root" : url.lastPathComponent
+        if writer == nil { scanned[url.path] = Mark(st) }
+        else if scanned.removeValue(forKey:url.path) != Mark(st) { throw Failure("扫描后数据已变化：\(url.path)。请退出客户端和后台任务后重新备份。") }
         guard safeName(name) else { throw Failure("文件名无效：\(url.path)") }
         let title = catalog[root]?.name ?? String(root.dropFirst(6))
         func tick() throws {
@@ -160,6 +170,7 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, progress
                 if excluded(root, item, depth+1) { stats.skipped += 1; continue }
                 try autoreleasepool { try visit(url.child(item), root: root, depth: depth+1) }
             }
+            guard let after = try info(url), Mark(st) == Mark(after) else { throw Failure("目录正在变化：\(url.path)。请停止写入后重试。") }
             try writer?.record(Entry(kind: "end", name: ""))
         } else if kind == S_IFREG {
             guard let w = writer else { stats.bytes += st.st_size; stats.files += 1; return }
@@ -208,7 +219,7 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, progress
     defer { if !complete { try? fm.removeItem(at: output) } }
     try w.record(meta)
     for src in inputs { try visit(src.url, root: src.id, depth: 0) }
-    guard stats.files == total.files, stats.bytes == total.bytes else { throw Failure("扫描后文件数量或大小发生变化，请退出相关程序后重试。") }
+    guard scanned.isEmpty, stats == total else { throw Failure("扫描后文件数量或大小发生变化，请退出相关程序后重试。") }
     try progress(TransferUpdate(.pack, "正在写入最后一块数据", stats, total, 0.75))
     try w.record(stats); try w.finish(); complete = true
     return Report(overview: meta, stats: stats)

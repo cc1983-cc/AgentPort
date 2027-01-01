@@ -55,7 +55,7 @@ struct MergeRow:Identifiable {
     var taskID:String? = nil
     var versions:[MergeVariant] = []
     var id:String { taskID.map { "task:"+$0 } ?? "path:"+key }
-    var product:String { catalog[root]?.name ?? String(root.dropFirst(6)) }
+    var product:String { products.first(where:{ $0.id == clientID(root) })?.name ?? String(root.dropFirst(6)) }
     var unique:[MergeVariant] {
         var seen = Set<String>()
         return versions.filter { seen.insert($0.digest).inserted }
@@ -154,7 +154,7 @@ final class MergeLab {
         guard !closed, !sources.contains(where:{ $0.file.resolvingSymlinksInPath() == file.resolvingSymlinksInPath() }) else { throw Failure("已添加这个备份，请选择另一个来源。") }
         let tmp = dir.child(UUID().uuidString); try mkdirPrivate(tmp)
         do {
-            let report = try readPack(file,password:password,staging:tmp,progress:progress)
+            let report = try readDelivery(file,home:home,password:password,staging:tmp,progress:progress)
             try progress(TransferUpdate(.done,"来源已校验",report.stats,report.stats,1))
             sources.append(MergeSource(file:file,dir:tmp,report:report))
         } catch { try? fm.removeItem(at:tmp); throw error }

@@ -147,13 +147,50 @@ import Foundation
         try set(zero,"empty.txt",Data())
         _ = try makeKit([Source(id:"extra:Empty",url:zero)],home:src,parent:out,app:app,password:pass,progress:track)
         try trace("零字节文件",[.scan,.pack,.verify,.copy,.done])
-        for version in ["1.0","1.1","1.2","1.3","1.5"] {
+        let work="Documents/deepseek-harness/default-workspace"
+        try set(src,work+"/deliverables/交付物.pdf",small)
+        try set(src,".dsh/profiles/desktop/cordis.patch.yml",small)
+        try set(src,".dsh/attachments/archive",small)
+        try set(src,".dsh/storages/schedule.json",small)
+        try set(src,work+"/AgentPort_备份_2026_DSH.zip",small)
+        let portable=base.child("Portable"); try mkdirPrivate(portable)
+        let migrated=base.child("Migrated"); try mkdirPrivate(migrated)
+        let selected=discover(src).filter { $0.group == "dsh" }
+        try expect(selected.count == 2 && selected.contains(where:\.workspace),"只选 DSH 同时包含工作区且无其他产品")
+        let (zip,summary)=try makeDelivery(selected,home:src,parent:portable,app:app,password:pass,progress:track)
+        try trace("ZIP 备份",[.scan,.pack,.verify,.copy,.done])
+        try expect(try fm.contentsOfDirectory(atPath:portable.path) == [zip.lastPathComponent] && zip.lastPathComponent.hasSuffix("_DSH+含工作区.zip") && zip.lastPathComponent == backupName(selected,at:summary.overview.date),"只有一个时间和应用名明确的 ZIP 成品")
+        let verify=try readDelivery(zip,home:migrated,password:pass,progress:track)
+        try trace("ZIP 预览",[.extract,.verify,.done])
+        try expect(verify == summary,"ZIP 自动解包和预览一致")
+        try reject("ZIP 错误密码") { _ = try readDelivery(zip,home:migrated,password:"bad",progress:noop) }
+        try expect(try fm.contentsOfDirectory(atPath:migrated.path).isEmpty,"预览及失败后无 ZIP 暂存残留")
+        let zp=RestorePlan(home:migrated,file:zip,report:verify,tag:timestamp())
+        try reject("ZIP 初次解包取消后不写入目标","取消") { _=try zp.run(password:pass,app:app,beforeCommit:{},progress:{ if $0.fraction > 0.01 {throw Failure("取消")} }) }
+        try expect(try fm.contentsOfDirectory(atPath:migrated.path).isEmpty,"取消后清理双层暂存")
+        _=try zp.run(password:pass,app:app,beforeCommit:{},progress:track)
+        try trace("ZIP 还原",[.extract,.commit,.done])
+        for path in [work+"/deliverables/交付物.pdf",".dsh/profiles/desktop/cordis.patch.yml",".dsh/attachments/archive",".dsh/storages/schedule.json",exe,".dsh/sessions/中文 # 100%.json"] {
+            try expect(try Data(contentsOf:migrated.child(path)) == small,"完整随迁 "+path)
+        }
+        try expect(try info(migrated.child(work+"/AgentPort_备份_2026_DSH.zip")) == nil && info(migrated.child(".workbuddy")) == nil && info(migrated.child(".dsh/.credentials.yaml")) == nil,"不递归打包迁移 ZIP，不夹带其他 App 或独立凭据")
+        func command(_ path:String,_ args:[String]) throws -> Bool {
+            let p=Process(); p.executableURL=URL(fileURLWithPath:path); p.arguments=args;try p.run();p.waitUntilExit();return p.terminationStatus == 0
+        }
+        let unpacked=base.child("FreshMac")
+        try expect(try command("/usr/bin/ditto",["-x","-k",zip.path,unpacked.path]) && command("/usr/bin/codesign",["--verify","--strict","--all-architectures",unpacked.child("AgentPort.app").path]) && fm.isExecutableFile(atPath:unpacked.child("AgentPort.app/Contents/MacOS/AgentPort").path),"新机初次取出随包真 App 后启动位及双架构签名完整")
+        try reject("发布前重开客户端，拒绝交付","重开") { _=try makeDelivery(selected,home:src,parent:portable,app:app,password:pass,beforePublish:{throw Failure("重开")},progress:noop) }
+        try reject("同大小文件在扫描后改动","变化") { _=try makeDelivery(selected,home:src,parent:portable,app:app,password:pass,progress:{ u in
+            if u.phase == .pack && u.label == "准备加密" { try fm.setAttributes([.modificationDate:Date(timeIntervalSince1970:900000)],ofItemAtPath:src.child(exe).path) }
+        }) }
+        try expect(try fm.contentsOfDirectory(atPath:portable.path) == [zip.lastPathComponent],"失败不发布残包，不覆盖已有备份")
+        for version in ["1.0","1.1","1.2","1.3","1.5","1.6"] {
             let legacy = base.deletingLastPathComponent().child(version+"/legacy.aport")
             if !fm.fileExists(atPath:legacy.path) { continue }
             let fresh = base.child("NewMac"+version); try mkdirPrivate(fresh)
             let oldReport = try readPack(legacy,password:"fixture-only",progress:noop)
             let oldRows = reader.compare(oldReport.overview)
-            try expect(oldRows.first?.source == (["1.2","1.3","1.5"].contains(version) ? "未检测到" : "旧包未记录") && oldRows.risk != nil,"\(version) 旧包不误判为版本一致")
+            try expect(oldRows.first?.source == (["1.2","1.3","1.5","1.6"].contains(version) ? "未检测到" : "旧包未记录") && oldRows.risk != nil,"\(version) 旧包不误判为版本一致")
             let oldPlan = RestorePlan(home:fresh,file:legacy,report:oldReport,tag:timestamp())
             let oldCopy = try oldPlan.run(password:"fixture-only",app:app,beforeCommit:{},progress:noop)
             try expect(try oldCopy == nil && Data(contentsOf:fresh.child(".dsh/sessions/example.json")) == Data("旧版模拟会话".utf8),"还原 \(version) 生成的旧版备份到空白主目录")

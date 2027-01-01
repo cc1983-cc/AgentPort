@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ImageIO
 
 // Offscreen component test; never order a window on screen or change the OS theme.
 @main struct ViewTests {
@@ -12,7 +13,7 @@ import SwiftUI
         guard home.within(root), bundle.within(root) else { throw Failure("UI test requires isolated fixtures") }
         let source = root.child("Original")
         for user in [source,home] {
-            for path in [".dsh", ".codex", ".workbuddy", "WorkBuddy", support+"DoubaoWork"] {
+            for path in [".dsh", ".codex", ".workbuddy", "WorkBuddy", "Documents/deepseek-harness/default-workspace", support+"DoubaoWork"] {
                 try fm.createDirectory(at:user.child(path),withIntermediateDirectories:true)
                 try Data("sample".utf8).write(to:user.child(path+"/fixture"))
             }
@@ -29,25 +30,28 @@ import SwiftUI
             try install(user,"Codex","26.110","517")
         }
         try install(source,"DoubaoWork","1.6.0","79")
-        let sample = root.child("AgentPort-Demo.aport")
-        _ = try pack(discover(source),home:source,output:sample,password:"fixture-only",progress:{ _ in })
+        let (sample,_) = try makeDelivery(discover(source),home:source,parent:root,app:bundle,password:"fixture-only",progress:{ _ in })
         let app = NSApplication.shared
         app.applicationIconImage = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort.icns"))
         guard app.applicationIconImage?.isValid == true, AgentPortLogo.light?.isValid == true, AgentPortLogo.dark?.isValid == true,
-              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.6" else { throw Failure("missing icon, wordmark or version") }
-        print("PASS release 1.6 icon and both wordmarks decode")
+              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.7" else { throw Failure("missing icon, wordmark or version") }
+        print("PASS release 1.7 icon and both wordmarks decode")
         let model = Model()
-        model.parent = URL(fileURLWithPath:"/Volumes/Backup")
-        guard model.picked.count == 5, model.ready else { throw Failure("fixture discovery mismatch") }
-        let view = NSHostingView(rootView:Root(m:model))
+        guard model.parent.path == bundle.deletingLastPathComponent().path, model.picked.count == 6, model.ready,model.groups.map(\.id)==["dsh","buddy","doubao","codex"] else { throw Failure("fixture discovery mismatch") }
+        for g in model.groups where ["dsh","buddy"].contains(g.id) && fm.fileExists(atPath:home.child("Applications/"+g.name+".app/Contents/Resources/icon.icns").path) {
+            guard g.icon?.isValid == true else {throw Failure("official icon decode")}; print("PASS icon from local app resources",g.name)
+        }
+        model.selected=["dsh"]; guard model.picked.count==2 && model.picked.allSatisfy({$0.group=="dsh"}) else {throw Failure("grouping")}
+        model.omitWorkspaces=["Documents/deepseek-harness/default-workspace"]; guard model.picked.map(\.id)==[".dsh"] else {throw Failure("omit workspace")}
+        model.detect();print("PASS same-folder default and application-only selection with optional workspace")
+        let window=mainWindow(model)
+        guard let view=window.contentView as? PortHost else {throw Failure("missing host")}
         let rect = NSRect(origin:.zero,size:windowSize)
-        let window = NSWindow(contentRect:rect,styleMask:.borderless,backing:.buffered,defer:false)
-        window.contentView = view
         func draw(_ name: String, _ mode: NSAppearance.Name) throws -> Double {
             window.appearance = NSAppearance(named:mode)
             RunLoop.main.run(until: Date(timeIntervalSinceNow:0.24))
             view.layoutSubtreeIfNeeded()
-            guard !window.isVisible, view.bounds.size == rect.size, let image = view.bitmapImageRepForCachingDisplay(in:rect) else { throw Failure("invalid layout") }
+            guard !window.isVisible, view.bounds.size == rect.size, let image = view.bitmapImageRepForCachingDisplay(in:rect) else { throw Failure("invalid layout \(view.bounds) expected \(rect), safe \(view.safeAreaInsets) visible \(window.isVisible)") }
             view.cacheDisplay(in:rect,to:image)
             guard let png = image.representation(using:.png,properties:[:]), png.count > 10000 else { throw Failure("empty render") }
             try png.write(to:root.child(name+".png"))
@@ -56,9 +60,31 @@ import SwiftUI
             return value
         }
         let light = try draw("light",.aqua)
+        guard window.titleVisibility == .hidden, window.tabbingMode == .disallowed, window.titlebarAppearsTransparent, window.standardWindowButton(.closeButton) != nil, window.frame.size==rect.size, view.safeAreaInsets.top==0 else { throw Failure("native window chrome") }
+        print("PASS hidden title, tabs off, standard close button present")
+        model.phase=0.87
         let dark = try draw("dark",.darkAqua)
         guard light > 0.75, dark >= 0, dark < 0.45 else { throw Failure("appearance did not follow host") }
         print("PASS same SwiftUI view responds to light and dark host appearance")
+        let groups=model.groups
+        for path in [".claude",".cursor",".gemini",support+"Doubao"] { try fm.createDirectory(at:home.child(path),withIntermediateDirectories:true) }
+        model.detect(); guard model.groups.count==8 else {throw Failure("max apps")}
+        _=try draw("all-apps",.aqua)
+        model.groups=groups;model.selected=Set(groups.map(\.id));model.phase=0.44
+        func panel<V:View>(_ body:V, _ name:String, _ size:NSSize) throws {
+            let v=NSHostingView(rootView:body), r=NSRect(origin:.zero,size:size)
+            let w=NSWindow(contentRect:r,styleMask:.borderless,backing:.buffered,defer:false)
+            w.contentView=v;w.appearance=NSAppearance(named:.aqua);RunLoop.main.run(until: Date(timeIntervalSinceNow:0.2));v.layoutSubtreeIfNeeded()
+            guard let img=v.bitmapImageRepForCachingDisplay(in:r) else { throw Failure("panel snapshot") }
+            v.cacheDisplay(in:r,to:img);try img.representation(using:.png,properties:[:])!.write(to:root.child(name+".png"));print("RENDER",name,img.pixelsWide,img.pixelsHigh)
+        }
+        try panel(ScopeView(m:model),"scope",NSSize(width:610,height:480))
+        try put(home,".dsh/profiles/desktop/package.json",Data("DO_NOT_COPY".utf8))
+        try put(home,"Documents/deepseek-harness/default-workspace/requirements.txt",Data("DO_NOT_COPY".utf8))
+        let checks=postflight(model.picked.map(\.id),home:home),prompt=diagnosticPrompt(checks)
+        guard prompt.contains("第三方依赖"),prompt.contains("Python"),!prompt.contains("DO_NOT_COPY"),!prompt.contains(home.path) else { throw Failure("audit privacy") }
+        try panel(AuditView(notes:checks),"audit",NSSize(width:610,height:485))
+        print("PASS postflight only uses fixed labels and existence checks")
         model.advance(); model.advance()
         guard model.step == 1 && !model.ready else { throw Failure("skipped password") }
         _ = try draw("settings-dark",.darkAqua)
@@ -96,7 +122,7 @@ import SwiftUI
         guard model.step == 0 && model.plan == nil && !model.acknowledged else { throw Failure("stale plan") }
         print("PASS verified archive, risk gate, recheck, restore targets, changed installation and back navigation")
         model.reset(); model.restore = false; model.step = 3
-        model.resultURL = root; model.result = "已完成备份和完整性校验\n520 个文件 · 34.3 MB · 跳过 3 项\n\n请将整个文件夹拷到新 Mac，打开其中的 AgentPort。请单独保管密码。\n\n/Volumes/Backup/AgentPort-Demo"
+        model.resultURL = sample; model.result = "已完成备份和完整性校验\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\n只需复制这一个 ZIP。新 Mac 上用 AgentPort 1.7 直接还原；没有应用时，先双击 ZIP 取出随包应用。请单独保管密码。\n\n"+sample.lastPathComponent
         _ = try draw("complete-dark",.darkAqua)
         model.back()
         guard model.step == 0 && model.pass.isEmpty && model.resultURL == nil else { throw Failure("incomplete reset") }
@@ -128,8 +154,7 @@ import SwiftUI
             try put(user,".codex/config.toml",Data(tag.utf8))
             try put(user,".codex/sessions/项目讨论.jsonl",Data(tag.utf8))
             try put(user,".workbuddy/items.db",Data(tag.utf8))
-            let url=root.child(tag+".aport")
-            _ = try pack(discover(user),home:user,output:url,password:pass,progress:{_ in})
+            let (url,_) = try makeDelivery(discover(user),home:user,parent:root,app:bundle,password:pass,progress:{_ in})
             flow.file=url;flow.password=pass;flow.add(model);try waitForJob()
         }
         guard flow.sources.count == 2 && flow.password.isEmpty else { throw Failure("source unlock") }
@@ -154,6 +179,24 @@ import SwiftUI
         flow.back();guard flow.page == 2 && flow.outstanding == 0 else { throw Failure("lost decisions") }
         flow.reset();model.merging=false
         print("PASS two passwords, smart selection, search, required conflict decisions, preview, approval and back navigation")
-        print("PASS 19 offscreen views; no system appearance changes")
+        print("PASS 22 offscreen views; no system appearance changes")
+        let target=root.child("migration.gif")
+        guard let gif=CGImageDestinationCreateWithURL(target as CFURL,"com.compuserve.gif" as CFString,50,nil) else {throw Failure("GIF creation")}
+        CGImageDestinationSetProperties(gif,[kCGImagePropertyGIFDictionary:[kCGImagePropertyGIFLoopCount:0]] as CFDictionary)
+        let frameRect=NSRect(x:0,y:0,width:236,height:122)
+        let renderer=NSWindow(contentRect:frameRect,styleMask:.borderless,backing:.buffered,defer:false)
+        renderer.appearance=NSAppearance(named:.darkAqua)
+        func scene(_ t:Double) -> some View { Harbor(previewPhase:t).frame(width:236,height:122).background(adaptive(0x96E4D8,0x15464E)) }
+        let host=NSHostingView(rootView:scene(0));renderer.contentView=host
+        var frames=Set<Data>()
+        for i in 0..<50 {
+            host.rootView=scene(Double(i)/50);RunLoop.main.run(until:Date(timeIntervalSinceNow:0.045));host.layoutSubtreeIfNeeded()
+            guard let rep=host.bitmapImageRepForCachingDisplay(in:frameRect) else {throw Failure("frame")}
+            host.cacheDisplay(in:frameRect,to:rep)
+            guard let img=rep.cgImage,let png=rep.representation(using:.png,properties:[:]) else {throw Failure("image")}
+            frames.insert(png);CGImageDestinationAddImage(gif,img,[kCGImagePropertyGIFDictionary:[kCGImagePropertyGIFDelayTime:0.08]] as CFDictionary)
+        }
+        guard frames.count>30, CGImageDestinationFinalize(gif) else {throw Failure("static animation")}
+        print("PASS transfer animation: 50 samples,",frames.count,"different frames")
     }
 }

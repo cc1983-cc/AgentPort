@@ -9,7 +9,8 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
-let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.6"
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.7"
+let archiveTypes = [UTType.zip,UTType(filenameExtension:"aport")].compactMap { $0 }
 
 struct AgentPortLogo: View {
     @Environment(\.colorScheme) private var scheme
@@ -67,19 +68,10 @@ final class Job {
     }
 }
 
-struct Group: Identifiable {
+struct AppGroup: Identifiable {
     let id: String, name: String, sources: [Source]
-    var symbol: String {
-        switch id {
-        case "dsh": return "square.stack.3d.up.fill"
-        case "buddy": return "briefcase.fill"
-        case "codex": return "terminal.fill"
-        case "doubao", "doubaoDesktop": return "bubble.left.and.bubble.right.fill"
-        case "projects": return "folder.fill"
-        default: return "shippingbox.fill"
-        }
-    }
-
+    let icon:NSImage?
+    var initials:String { ["dsh":"DSH","buddy":"WB","doubao":"豆工","doubaoDesktop":"豆包","claude":"CC","codex":"CX","cursor":"Cu","gemini":"G"][id] ?? String(name.prefix(2)) }
 }
 
 final class Model: ObservableObject {
@@ -90,9 +82,9 @@ final class Model: ObservableObject {
     @Published var versions = [String:ClientVersion]()
     @Published var comparison = [VersionRow]()
     @Published var acknowledged = false
-    @Published var groups: [Group] = []
+    @Published var groups: [AppGroup] = []
     @Published var selected: Set<String> = []
-    @Published var parent = home.child("Downloads")
+    @Published var parent = bundle.deletingLastPathComponent()
     @Published var archive: URL?
     @Published var pass = ""
     @Published var repeatPass = ""
@@ -106,9 +98,16 @@ final class Model: ObservableObject {
     @Published var result = ""
     @Published var resultURL: URL?
     @Published var showPaths = false
-    var extras = [Source]()
-    var picked: [Source] { groups.filter { selected.contains($0.id) }.flatMap(\.sources) }
-    var active: [Group] { groups.filter { !$0.sources.isEmpty } }
+    @Published var extras = [Source]()
+    @Published var omitWorkspaces = Set<String>()
+    @Published var inaccessible = [String]()
+    @Published var audit = [String]()
+    @Published var showAudit = false
+    #if UI_TEST
+    @Published var phase:Double? = 0.44
+    #endif
+    var picked: [Source] { groups.filter { selected.contains($0.id) }.flatMap(\.sources).filter { !omitWorkspaces.contains($0.id) } + extras }
+    var active: [AppGroup] { groups.filter { !$0.sources.isEmpty } }
     var ready: Bool {
         guard job == nil else { return false }
         if step == 3 { return resultURL != nil }
@@ -121,10 +120,10 @@ final class Model: ObservableObject {
     func advance() {
         guard ready else { return }
         switch (restore,step) {
-        case (_,3): if let resultURL { NSWorkspace.shared.open(resultURL) }
+        case (_,3): if let resultURL { if restore { NSWorkspace.shared.open(resultURL) } else { NSWorkspace.shared.activateFileViewerSelecting([resultURL]) } }
         case (true,0), (_,2): start()
         case (false,1):
-            do { try checkSources(picked,output:parent); step = 2 }
+            do { try validateDestination(picked,parent:parent,app:bundle); step = 2 }
             catch { message = error.localizedDescription }
         default: step += 1
         }
@@ -145,20 +144,31 @@ final class Model: ObservableObject {
     }
     init() {
         detect()
-        let nearby = (try? fm.contentsOfDirectory(at: bundle.deletingLastPathComponent(), includingPropertiesForKeys: nil, options: .skipsHiddenFiles))?.filter { $0.pathExtension.lowercased() == "aport" } ?? []
+        let nearby = (try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil, options: .skipsHiddenFiles))?.filter { $0.pathExtension.lowercased() == "aport" || ($0.lastPathComponent.hasPrefix("AgentPort_备份_") && $0.pathExtension.lowercased() == "zip") } ?? []
         if nearby.count == 1 { archive = nearby.first; restore = true }
     }
     func detect() {
-        let found = discover(home)
-        versions = ClientProbe(home:home).snapshot(found.map(\.id))
+        var missing = [String]()
+        let found = discover(home,onError:{ missing.append($0) })
+        inaccessible = missing
+        let probe = ClientProbe(home:home)
+        versions = probe.snapshot(found.map(\.id))
         groups = products.compactMap { p in
             let src = found.filter { $0.group == p.id }
-            if src.isEmpty && !["dsh","buddy","codex","doubao"].contains(p.id) { return nil }
-            return Group(id:p.id, name:p.name, sources:src)
-        } + extras.map { Group(id:$0.id, name:$0.title, sources:[$0]) }
+            guard !src.isEmpty else { return nil }
+            let icon = probe.installedApp(p.id).flatMap { url -> NSImage? in
+                #if UI_TEST
+                return NSImage(contentsOf:url.child("Contents/Resources/icon.icns"))
+                #else
+                return NSWorkspace.shared.icon(forFile:url.path)
+                #endif
+            }
+            return AppGroup(id:p.id, name:p.name, sources:src, icon:icon)
+        }
+        omitWorkspaces.removeAll()
         selected = Set(active.map(\.id))
     }
-    func reset() { pass = ""; repeatPass = ""; clearReview(); step = 0; result = ""; resultURL = nil }
+    func reset() { pass = ""; repeatPass = ""; clearReview(); step = 0; result = ""; resultURL = nil; audit=[]; showAudit=false }
     func selectFolder(extra: Bool) {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false
         p.canCreateDirectories = true; p.showsHiddenFiles = extra; p.allowsMultipleSelection = false
@@ -167,16 +177,16 @@ final class Model: ObservableObject {
         if p.runModal() == .OK, let u = p.url?.resolvingSymlinksInPath() {
             if !extra { parent = u; return }
             let id = "extra:" + u.lastPathComponent
-            guard u.pathComponents.count > 2, !home.within(u), !extras.contains(where: { $0.id == id }), !groups.flatMap(\.sources).contains(where: { $0.url.within(u) || u.within($0.url) }) else {
+            guard u.pathComponents.count > 2, !home.within(u), !extras.contains(where: { $0.id == id || $0.url.within(u) || u.within($0.url) }), !groups.flatMap(\.sources).contains(where: { $0.url.within(u) || u.within($0.url) }) else {
                 message = "请选择独立的 Agent 数据目录，不要选择主目录、重复名称或已列出的目录及其上下层。"; return
             }
             let src = Source(id:id, url:u)
-            extras.append(src); groups.append(Group(id:id, name:src.title, sources:[src])); selected.insert(id)
+            extras.append(src)
         }
     }
     func selectArchive() {
         let p = NSOpenPanel(); p.prompt = "打开备份包"; p.allowsMultipleSelection = false
-        if let type = UTType(filenameExtension: "aport") { p.allowedContentTypes = [type] }
+        p.allowedContentTypes = archiveTypes; p.directoryURL = parent
         if p.runModal() == .OK, let url = p.url { reset(); archive = url }
     }
     func perform(_ title: String, _ task: @escaping (Job) throws -> (() -> Void)) {
@@ -197,7 +207,7 @@ final class Model: ObservableObject {
         if restore, let file = archive {
             if let plan { confirm(plan); return }
             perform("正在解锁备份") { [self] j in
-                let report = try readPack(file, password:password, progress:j.sink(self))
+                let report = try readDelivery(file, home:home, password:password, progress:j.sink(self))
                 let target = RestorePlan(home:home, file:file, report:report, tag:timestamp())
                 let list = try target.inspect(app:bundle)
                 let rows = ClientProbe(home:home).compare(report.overview)
@@ -207,10 +217,15 @@ final class Model: ObservableObject {
             let sources = picked, folder = parent
             do { try warning(sources.map(\.id)) } catch { message = error.localizedDescription; return }
             perform("正在准备备份") { [self] j in
-                let (kit, report) = try makeKit(sources,home:home,parent:folder,app:bundle,password:password,progress:j.sink(self))
+                let (kit, report) = try makeDelivery(sources,home:home,parent:folder,app:bundle,password:password,beforePublish:{
+                    try DispatchQueue.main.sync {
+                        if j.cancel.isCancelled { throw Failure("操作已取消。") }
+                        try warning(sources.map(\.id))
+                    }
+                },progress:j.sink(self))
                 return {
                     self.reset(); self.resultURL = kit; self.step = 3
-                    self.result = "已完成备份和完整性校验\n\(report.stats.text) · 跳过 \(report.stats.skipped) 项\n\n请将整个文件夹拷到新 Mac，打开其中的 AgentPort。请单独保管密码。\n\n" + kit.path
+                    self.result = "已完成备份和完整性校验\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\n只需复制这一个 ZIP。新 Mac 上用 AgentPort 1.7 直接还原；没有应用时，先双击 ZIP 取出随包应用。请单独保管密码。\n\n" + kit.path
                 }
             }
         }
@@ -242,6 +257,7 @@ final class Model: ObservableObject {
             },progress:j.sink(self))
             return {
                 self.reset(); self.resultURL = copy ?? home; self.step = 3
+                self.audit=postflight(ids,home:home)
                 self.result = "已还原 \(target.report.stats.text)\n请检查工作区路径，并在需要时重新登录。\n\n" + (copy.map { "原数据保留在：\n"+$0.path } ?? "没有替换旧目录。") + (ids.contains(where: { $0.hasPrefix("extra:") }) ? "\n自选目录已存入主目录的 AgentPort 导入文件夹。" : "")
                 self.detect()
             }
@@ -310,8 +326,43 @@ struct TransferCard: View {
         }.padding(27).frame(width:464).enamel(.panel,26,5).shadow(color:.black.opacity(0.20),radius:20,y:8)
     }
 }
-class Delegate: NSObject, NSApplicationDelegate {
+final class PortHost:NSHostingView<Root> {
+    override var safeAreaInsets:NSEdgeInsets { NSEdgeInsetsZero }
+}
+@MainActor func mainWindow(_ model:Model) -> NSWindow {
+    let bounds=NSRect(origin:.zero,size:windowSize)
+    let window=NSWindow(contentRect:bounds,styleMask:[.titled,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
+    window.title="AgentPort";window.isReleasedWhenClosed=false
+    window.tabbingMode = .disallowed;window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent=true;window.isMovableByWindowBackground=true
+    let host=PortHost(rootView:Root(m:model));host.sizingOptions=[]
+    if #available(macOS 13.3,*) { host.safeAreaRegions=[] }
+    host.frame=bounds;window.contentView=host
+    window.setFrame(bounds,display:false)
+    return window
+}
+class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static var busy = false
+    var window:NSWindow?
+    func windowShouldClose(_ sender:NSWindow) -> Bool { !Self.busy }
+    func applicationWillFinishLaunching(_ notification:Notification) { NSWindow.allowsAutomaticWindowTabbing = false }
+    func applicationDidFinishLaunching(_ notification:Notification) {
+        let bar=NSMenu()
+        func menu(_ name:String) -> NSMenu {
+            let item=NSMenuItem();bar.addItem(item);let menu=NSMenu(title:name);item.submenu=menu;return menu
+        }
+        let app=menu("AgentPort")
+        app.addItem(withTitle:"关于 AgentPort",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+        app.addItem(withTitle:"隐藏 AgentPort",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
+        app.addItem(withTitle:"退出 AgentPort",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        let edit=menu("编辑")
+        for (name,sel,key) in [("撤销","undo:","z"),("重做","redo:","Z"),("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] { edit.addItem(withTitle:name,action:NSSelectorFromString(sel),keyEquivalent:key) }
+        let win=menu("窗口")
+        win.addItem(withTitle:"最小化",action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
+        win.addItem(withTitle:"关闭",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
+        NSApp.mainMenu=bar
+        let w=mainWindow(Model());window=w;w.delegate=self;w.center();w.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if Self.busy { NSSound.beep(); return .terminateCancel }
@@ -321,11 +372,11 @@ class Delegate: NSObject, NSApplicationDelegate {
     static weak var lab:MergeLab?
 }
 #if !UI_TEST
-@main struct AgentPort: App {
-    @StateObject private var model = Model()
-    @NSApplicationDelegateAdaptor(Delegate.self) private var delegate
-    var body: some Scene {
-        Window("AgentPort",id:"main") { Root(m:model) }.windowResizability(.contentSize)
+@main struct AgentPort {
+    @MainActor static func main() {
+        let app=NSApplication.shared, delegate=Delegate()
+        app.setActivationPolicy(.regular); app.delegate=delegate
+        withExtendedLifetime(delegate) { app.run() }
     }
 }
 #endif

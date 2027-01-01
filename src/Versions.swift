@@ -28,6 +28,16 @@ func clientID(_ path: String) -> String? {
 
 struct ClientProbe {
     let home: URL
+    func installedApp(_ id:String) -> URL? {
+        guard let p = products.first(where:{$0.id == id}), !["claude","gemini"].contains(id) else { return nil }
+        for root in [home.child("Applications"),global.child("Applications")] {
+            for name in p.apps {
+                let url = root.child(name+".app")
+                if metadata(url.child("Contents/Info.plist")) != nil { return url }
+            }
+        }
+        return nil
+    }
     private var global: URL {
         #if UI_TEST || TEST_FIXTURES
         return home.child("MockSystem")
