@@ -53,8 +53,8 @@ struct RestorePlan {
             try checkParents(dest, create: false)
             let existing = try info(dest)
             #if !GUARD_OLD_ENGINE
-            if existing != nil && report.overview.flavor == .light {
-                throw Failure("轻量包不包含完整目录，不能替换已有数据。请改用选择迁移与合并，或使用完整备份。")
+            if existing != nil && (report.overview.flavor == .light || report.overview.scope?.customized == true) {
+                throw Failure("自定义或旧版轻量备份只保存了部分文件，不能替换本机已有数据。请从「我的备份」中挑选需要的内容还原。")
             }
             #endif
             if let st = existing, ![S_IFREG, S_IFDIR].contains(st.st_mode & S_IFMT) { throw Failure("目标是链接或特殊文件，已停止：\(dest.path)") }
@@ -100,7 +100,7 @@ struct RestorePlan {
                 try approved.checkBeforeSwap(i,plan:self)
                 let exists=try info(dest) != nil
                 #if !GUARD_OLD_ENGINE
-                guard !(exists && report.overview.flavor == .light) else {throw Failure("轻量包不能替换已有目录，请改用选择迁移与合并。")}
+                if exists && (report.overview.flavor == .light || report.overview.scope?.customized == true) {throw Failure("自定义或旧版轻量备份不能替换已有目录。请改为挑选还原。")}
                 #endif
                 if exists {
                     try moveNew(dest, recovery.child(String(i))); old.append(i)

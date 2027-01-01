@@ -16,7 +16,54 @@ final class MergeFlow: ObservableObject {
     @Published var approved = false
     @Published var result:MergeResult?
     @Published var detail:MergeRow?
+    @Published var shelf=Shelf()
+    @Published var showFolders=false
+    @Published var directory=""
+    @Published var exportURL:URL?
+    @Published var matchIDs:Set<String>?
+    @Published var searching=false
+    @Published var extra:Set<String>=[]
+    @Published var healthNotes=[String]()
+    @Published var keepActive=Set<String>()
+    private var queryTask:Progress?
     var lab:MergeLab?
+    func find(_ text:String) {
+        queryTask?.cancel();search=text;matchIDs=nil;searching=false
+        guard !text.isEmpty else {return}
+        let index=shelf, items=rows,token=Progress(totalUnitCount:1)
+        queryTask=token;searching=true
+        DispatchQueue.global(qos:.userInitiated).asyncAfter(deadline:.now()+0.18){ [weak self] in
+            var matches=Set<String>()
+            for r in items {
+                if token.isCancelled {return}
+                if index.matches(r,text,includeOverflow:true) {matches.insert(r.id)}
+            }
+            let result=matches
+            DispatchQueue.main.async { [weak self] in
+                guard let self,self.queryTask===token,!token.isCancelled else {return}
+                self.matchIDs=result; self.searching=false
+            }
+        }
+    }
+    func update(_ ids:Set<String>,include:Bool) {
+        var picked=selected
+        if include {picked.formUnion(ids)} else {picked.subtract(ids)}
+        let expanded=include ? shelf.related(to:picked):picked
+        extra=extra.intersection(expanded).subtracting(ids).union(expanded.subtracting(picked))
+        selected=expanded;choices=choices.filter{expanded.contains($0.key)};approved=false
+    }
+    func export(_ m:Model,_ list:[MergeRow]) {
+        guard m.job==nil,!list.isEmpty else {return}
+        let p=NSOpenPanel();p.canChooseFiles=false;p.canChooseDirectories=true;p.canCreateDirectories=true;p.allowsMultipleSelection=false
+        p.prompt="导出到这里";p.message="将为每个备份创建独立子目录，不写回客户端。导出的内容没有加密，请妥善保管。"
+        guard p.runModal() == .OK,let folder=p.url?.resolvingSymlinksInPath() else{return}
+        guard !folder.within(bundle), !catalog.keys.contains(where:{folder.within(home.child($0))}) else {m.message="请另选一个不属于客户端或工作区的独立文件夹。";return}
+        let source=sources
+        m.perform("准备导出") { [self] j in
+            let dir=try LibraryExport.run(list,into:folder,sources:source,progress:j.sink(m))
+            return {self.exportURL=dir;NSWorkspace.shared.activateFileViewerSelecting([dir])}
+        }
+    }
     var rows:[MergeRow] { plan?.rows ?? [] }
     var chosen:[MergeRow] { rows.filter { selected.contains($0.id) } }
     var conflicts:[MergeRow] { chosen.filter(\.conflict) }
@@ -38,10 +85,12 @@ final class MergeFlow: ObservableObject {
         return versions.enumerated().map { i,checks in checks.filter { identifiers[i]?.contains($0.id) == true } }
     }
     var visible:[MergeRow] {
-        rows.filter { r in
+        let folder=Set(shelf.folders[directory] ?? [])
+        return rows.filter { r in
+            (directory.isEmpty || folder.contains(r.id)) &&
             (category == "全部" || category == r.category || (category == "有冲突" && r.conflict) || (category == "已勾选" && selected.contains(r.id))) &&
             (product == "全部工具" || r.product == product) &&
-            (search.isEmpty || [r.name,r.product,r.key,r.taskID ?? ""].contains { $0.localizedCaseInsensitiveContains(search) })
+            (search.isEmpty || (matchIDs?.contains(r.id) ?? (!searching && shelf.matches(r,search))))
         }
     }
     func decision(_ row:MergeRow) -> MergeChoice { choices[row.id] ?? (row.conflict ? .skip : .both) }
@@ -49,34 +98,50 @@ final class MergeFlow: ObservableObject {
         lab?.close(); lab=nil; file=nil; password=""; sources=[]; clearPlan(); page=0; result=nil
     }
     func clearPlan() {
+        find("");shelf=Shelf();directory="";extra=[];exportURL=nil;healthNotes=[];keepActive=[]
         plan=nil; selected=[]; choices=[:]; approved=false; versions=[]; category="全部"; product="全部工具"; search=""; detail=nil
     }
-    func add(_ m:Model) {
-        guard let file, !password.isEmpty, m.job == nil else { return }
+    func add(_ m:Model,browse:Bool=false) {
+        guard let file,!password.isEmpty,m.job==nil else{return}
         do {
-            let session = try lab ?? MergeLab(home:home)
-            lab=session; Delegate.lab=session
-            let secret=password; password=""
+            let session=try lab ?? MergeLab(home:home)
+            lab=session;Delegate.lab=session
+            let secret=password;password=""
             m.perform("解锁并校验来源") { [self] j in
-                try session.add(file:file,password:secret,progress:j.sink(m))
-                return { self.sources=session.sources; self.file=nil; self.clearPlan() }
+                let sink=j.sink(m)
+                try session.add(file:file,password:secret,progress:{event in
+                    if browse {try sink(TransferUpdate(.extract,event.label,event.stats,event.total,0.64*event.fraction))} else {try sink(event)}
+                })
+                if browse {
+                    do {
+                        let (plan,index)=try Shelf.build(session,progress:{event in try sink(TransferUpdate(event.phase,event.label,event.stats,event.total,0.64+0.36*event.fraction))})
+                        let versions=plan.comparisons
+                        return {self.sources=session.sources;self.file=nil;self.clearPlan();self.plan=plan;self.shelf=index;self.versions=versions;self.page=1}
+                    } catch {
+                        if j.cancel.isCancelled {session.remove(session.sources.count-1);throw error}
+                        let reason=error.localizedDescription
+                        return {self.sources=session.sources;self.file=nil;self.clearPlan();m.message=reason+" 可尝试下方的只读浏览，不与本机比对。"}
+                    }
+                }
+                return {self.sources=session.sources;self.file=nil;self.clearPlan()}
             }
-        } catch { m.message=error.localizedDescription }
+        } catch {m.message=error.localizedDescription}
     }
-    func analyze(_ m:Model) {
-        guard let lab, !sources.isEmpty, file == nil else { return }
+    func analyze(_ m:Model,only:Bool=false) {
+        guard let lab,!sources.isEmpty,file==nil,m.job==nil else{return}
         clearPlan()
-        m.perform("正在识别重复与冲突") { [self] j in
-            let report = try lab.analyze(progress:j.sink(m)), check = report.comparisons
-            return { self.plan=report; self.versions=check; self.page=1 }
+        m.perform("整理备份内容") { [self] j in
+            let (report,index)=try Shelf.build(lab,only:only,progress:j.sink(m))
+            let check=only ? []:report.comparisons
+            return {self.plan=report;self.versions=check;self.shelf=index;self.page=1}
         }
     }
     func recommend() {
-        selected = Set(rows.filter { !$0.separate && !$0.same && $0.category != "配置" }.map(\.id)); choices=[:]
-        category="全部"; product="全部工具"; search=""
+        selected=[];extra=[];choices=[:];update(Set(rows.filter { !$0.separate && !$0.same && ["定时任务","会话","工作区"].contains($0.category) }.map(\.id)),include:true)
+        category="全部"; product="全部工具"; directory="";find("")
     }
     func back() {
-        approved=false
+        approved=false;keepActive=[]
         if page == 1 { clearPlan() }
         if page == 3 && conflicts.isEmpty { page=1 } else { page=max(0,page-1) }
     }
@@ -84,14 +149,14 @@ final class MergeFlow: ObservableObject {
         guard m.job == nil else { return }
         switch page {
         case 0: analyze(m)
-        case 1: if !selected.isEmpty { page=conflicts.isEmpty ? 3 : 2 }
+        case 1: if plan?.archiveOnly==false && (!changes.isEmpty || !conflicts.isEmpty) { page=conflicts.isEmpty ? 3 : 2 }
         case 2: if outstanding == 0 && !changes.isEmpty { page=3 }
         case 3: if approved && outstanding == 0 && !changes.isEmpty { commit(m) }
         default: if let result { NSWorkspace.shared.open(result.folder) }
         }
     }
     private func commit(_ m:Model) {
-        guard let plan else { return }
+        guard let plan,!plan.archiveOnly else { return }
         let checked = selectedVersions, ids=Array(Set(changes.filter { !$0.separate }.map(\.root)))
         func versionsUnchanged() -> Bool {
             let current = plan.comparisons
@@ -100,21 +165,30 @@ final class MergeFlow: ObservableObject {
         guard versionsUnchanged() else { approved=false; versions=plan.comparisons; m.message="客户端版本已变化，请重新核对。"; return }
         do { try warning(ids) } catch { m.message=error.localizedDescription; return }
         let decisions = Dictionary(uniqueKeysWithValues:changes.map { ($0.id,decision($0)) })
+        let enabled=keepActive
         let alert=NSAlert(); alert.messageText="确认处理 \(decisions.count) 项？"
-        alert.informativeText="只导入可信来源。将按预览写入所选项，替换前保留原件。新导入的 DSH 定时任务不会自动启用。结果目录和原件未加密，请妥善保管。"
-        alert.addButton(withTitle:"取消"); alert.addButton(withTitle:"确认合并").hasDestructiveAction=true
+        let tasks=enabled.isEmpty ? "新导入的 DSH 任务不会自动启用。":"你选择了 \(enabled.count) 个任务保持启用。启动 DSH 后它们将按时运行，可能与旧机重复，请先停用旧机任务。"
+        alert.informativeText="只导入可信来源。替换前保留原件。结果目录和原件未加密，请妥善保管。\n\n"+tasks
+        alert.addButton(withTitle:"取消"); alert.addButton(withTitle:enabled.isEmpty ? "确认还原":"确认还原并启用").hasDestructiveAction=true
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         approved=false
         m.perform("准备合并") { [self] j in
-            let receipt = try plan.apply(decisions,app:bundle,beforeCommit:{
+            let receipt = try plan.apply(decisions,app:bundle,keepActive:enabled,beforeCommit:{
                 guard versionsUnchanged() else { throw Failure("客户端版本已变化，请重新分析。") }
                 try DispatchQueue.main.sync {
                     guard !j.cancel.isCancelled else { throw Failure("操作已取消。") }
                     try warning(ids); m.committing=true; m.status="正在切换所选项目，请勿退出"
                 }
             },progress:j.sink(m))
+            var notes=[String]()
+            if ids.contains(".dsh"),let local=try? DSHInventory.scan(home:home,ids:ids) {
+                for (i,s) in plan.sources.enumerated() {
+                    if let inventory=s.report.overview.inventory { notes += [sourceName(i)+" · 原机与当前环境（未选项目也可能有差异）"]+inventory.compare(to:local) }
+                }
+            }
+            let audit=postflight(ids,home:home)
             self.lab?.close()
-            return { self.reset(); self.result=receipt; self.page=4; m.audit=postflight(ids,home:home); m.detect() }
+            return { self.reset();self.result=receipt;self.healthNotes=notes;self.keepActive=enabled;self.page=4;m.audit=audit;m.detect() }
         }
     }
 }
@@ -122,15 +196,15 @@ final class MergeFlow: ObservableObject {
 struct MergeWizard:View {
     @ObservedObject var m:Model
     @ObservedObject var flow:MergeFlow
-    private let steps=["添加来源","选择内容","解决冲突","确认合并","完成"]
+    private let steps=["解锁备份","浏览与选择","处理冲突","还原计划","完成"]
     private var page:Int { flow.page }
     private var header:some View {
         VStack(spacing:11) {
             HStack(spacing:10) {
                 Image(systemName:"square.stack.3d.up.fill").font(.system(size:20)).foregroundStyle(accent)
-                Text("选择迁移与合并").font(.system(size:20,weight:.semibold))
+                Text(flow.sources.count>1 ? "我的备份  ·  多来源合并":"我的备份  ·  离线资料库").font(.system(size:20,weight:.semibold))
                 Spacer()
-                Button { flow.reset(); m.merging=false; if m.restore { m.openLibrary() } } label: { Label(page == 4 ? "返回首页" : "退出合并",systemImage:"xmark.circle") }.buttonStyle(SmallButton())
+                Button { flow.reset(); m.merging=false; if m.restore { m.openLibrary() } } label: { Label(page == 4 ? "返回首页" : "关闭资料库",systemImage:"xmark.circle") }.buttonStyle(SmallButton())
             }
             HStack(spacing:10) {
                 ForEach(0..<5,id:\.self) { i in
@@ -152,7 +226,7 @@ struct MergeWizard:View {
     }
     private var addSources:some View {
         VStack(alignment:.leading,spacing:14) {
-            Text("一个包可挑选迁移，多个包可一起合并").font(.system(size:17,weight:.semibold))
+            Text("每份备份单独解锁，一起浏览和搜索").font(.system(size:17,weight:.semibold))
             HStack(spacing:12) {
                 Button { m.reloadLibrary();m.showLibrary=true } label: {
                     HStack { Image(systemName:"doc.zipper"); Text(flow.file?.lastPathComponent ?? "从备份库选择来源").lineLimit(1).truncationMode(.middle); Spacer(); Image(systemName:"chevron.down") }.input().contentShape(Rectangle())
@@ -184,58 +258,17 @@ struct MergeWizard:View {
                     }.cellPadding()
                 }
             }
-            note("分析不会替换现有数据。解锁需在本机临时存放完整解密内容，请预留空间。正常退出合并后清除暂存；旧设备和原始备份不变。")
+            note("分析不会替换现有数据。解锁需在本机临时存放完整解密内容，请预留空间。正常关闭资料库后清除暂存；旧设备和原始备份不变。")
         }
     }
     private func title(_ r:MergeRow) -> some View {
         VStack(alignment:.leading,spacing:4) {
-            Text(r.name).font(.system(size:13,weight:.semibold)).lineLimit(1).truncationMode(.middle)
+            Text(verbatim:flow.shelf.caption(r)).font(.system(size:13,weight:.semibold)).lineLimit(1).truncationMode(.middle)
             Text(r.product+"  ·  "+r.category+"  ·  "+r.versions.map { flow.name($0.source) }.joined(separator:" / ")).font(.system(size:11)).foregroundStyle(muted).lineLimit(1)
         }.help(r.key)
     }
     private func infoButton(_ r:MergeRow) -> some View {
         Button { flow.detail=r } label: { Image(systemName:"info.circle").font(.system(size:15)).foregroundStyle(accent) }.buttonStyle(.plain).help("比较来源、文件路径和任务内容")
-    }
-    private var selection:some View {
-        let list = flow.visible, allowed=list.filter { !$0.same }, all=allowed.allSatisfy { flow.selected.contains($0.id) }
-        return VStack(alignment:.leading,spacing:10) {
-            HStack {
-                Text("选择要迁移的项目").font(.system(size:17,weight:.semibold)); Spacer()
-                Button("清空选择") { flow.selected=[]; flow.choices=[:] }.buttonStyle(.plain).foregroundStyle(muted)
-                Button { flow.recommend() } label: { Label("智能推荐",systemImage:"wand.and.stars") }.buttonStyle(SmallButton()).padding(.leading,12)
-            }
-            HStack(spacing:10) {
-                Picker("工具",selection:$flow.product) { ForEach(["全部工具"]+Set(flow.rows.map(\.product)).sorted(),id:\.self) { p in Text(p).tag(p) } }.labelsHidden().frame(width:163)
-                Picker("分类",selection:$flow.category) { ForEach(["全部","定时任务","会话","工作区","配置","仅另存","有冲突","已勾选"],id:\.self) { c in Text(c).tag(c) } }.labelsHidden().frame(width:110)
-                TextField("搜索任务名、ID 或路径",text:$flow.search).textFieldStyle(.plain).padding(.horizontal,10).frame(height:30).enamel(.field,11,0)
-                Button(all && !allowed.isEmpty ? "取消筛选项全选" : "全选筛选结果") {
-                    let ids=Set(allowed.map(\.id)); if all { flow.selected.subtract(ids) } else { flow.selected.formUnion(ids) }
-                }.buttonStyle(SmallButton()).disabled(allowed.isEmpty)
-            }
-            HStack { Text("当前 \(list.count) 项"); Spacer(); Text("同路径或同任务 ID 且内容相同的版本会自动去重。点 ⓘ 看详情。") }.foregroundStyle(muted).font(.system(size:12))
-            Divider()
-            ScrollView {
-                LazyVStack(spacing:8) {
-                    if list.isEmpty { Text("没有匹配的项目，请更换筛选条件或返回添加来源。").foregroundStyle(muted).padding(.top,30) }
-                    ForEach(list) { r in
-                        let on=flow.selected.contains(r.id)
-                        HStack(spacing:12) {
-                            Button {
-                                if on { flow.selected.remove(r.id);flow.choices[r.id]=nil } else { flow.selected.insert(r.id) }
-                            } label: {
-                                HStack(spacing:12) {
-                                    if r.same { Image(systemName:"checkmark.seal").foregroundStyle(muted).frame(width:22) } else { Tick(selected:on) }
-                                    title(r); Spacer()
-                                    Text(r.label).font(.system(size:12,weight:.semibold)).foregroundColor(r.conflict ? caution : r.same ? muted : r.separate ? accent : success).padding(.horizontal,9).padding(.vertical,4).enamel(r.conflict ? .alert : .card,10,1)
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain).disabled(r.same).accessibilityValue(on ? "已选" : "未选")
-                            infoButton(r)
-                        }.padding(.horizontal,13).frame(height:49).enamel(on ? .picked : .card,15,2)
-                    }
-                }.cellPadding()
-            }
-            note("智能推荐选择所有可新增或需比对的任务、会话与工作区，不选配置和仅另存项。仅另存项不会写进客户端。跳过链接等 \(flow.plan?.skipped ?? 0) 项。")
-        }
     }
     private func decisionPicker(_ row:MergeRow) -> some View {
         Picker("处理方式",selection:Binding<MergeChoice?>(get:{flow.choices[row.id]},set:{ flow.choices[row.id]=$0 })) {
@@ -274,9 +307,10 @@ struct MergeWizard:View {
         let relevant=flow.selectedVersions
         let replace=rows.filter { $0.local != nil && flow.decision($0) != .both }.count
         return VStack(alignment:.leading,spacing:11) {
-            Text("处理 \(rows.count) 项  ·  替换 \(replace) 项  ·  仅另存 \(rows.filter(\.separate).count) 项").font(.system(size:17,weight:.semibold))
+            Text("还原计划  ·  处理 \(rows.count) 项  ·  替换 \(replace) 项  ·  仅另存 \(rows.filter(\.separate).count) 项").font(.system(size:17,weight:.semibold))
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:9) {
+                    ReviewSummary(flow:flow,m:m)
                     ForEach(relevant.indices,id:\.self) { i in
                         let checks=relevant[i]
                         if !checks.isEmpty {
@@ -286,6 +320,12 @@ struct MergeWizard:View {
                     Divider()
                     ForEach(rows) { r in
                         HStack(spacing:12) { title(r);Spacer();Text(r.outcome(flow.decision(r))).foregroundColor(r.local != nil ? caution : accent);infoButton(r) }
+                        if r.taskID != nil && r.versions.count==1 && r.versions.first?.canKeepActive==true {
+                            Toggle("保留原机启用状态 · 我已核对指令和时间，确认旧机不会重复执行",isOn:Binding(get:{flow.keepActive.contains(r.id)},set:{on in
+                                flow.approved=false
+                                if on {flow.keepActive.insert(r.id)} else {flow.keepActive.remove(r.id)}
+                            })).toggleStyle(.checkbox).font(.caption).foregroundStyle(caution)
+                        }
                         Divider()
                     }
                 }.padding(.trailing,6)
@@ -302,20 +342,26 @@ struct MergeWizard:View {
                 Text("已处理 \(r.count) 项").font(.title2.bold())
                 Text("另存 \(r.saved) 个版本，保留 \(r.replaced) 份本机原件。请查看合并记录，并在客户端中核对任务和会话。")
                 Text(r.folder.path).foregroundStyle(muted).textSelection(.enabled)
-                note("旧设备和备份包未作改动。任务需手动检查目标和时间后再启用，避免重复运行。")
-                AuditButton(m:m)
+                note(flow.keepActive.isEmpty ? "旧设备和备份包未作改动。任务需手动检查目标和时间后再启用，避免重复运行。":"有 \(flow.keepActive.count) 个任务按你的选择保持启用。请检查旧设备，避免重复执行。",!flow.keepActive.isEmpty)
+                if !flow.healthNotes.isEmpty {Text("已自动对比 DSH 环境，点击下方检查查看差异。").foregroundStyle(accent)}
+                HStack {AuditButton(m:m);Button("登录与授权"){m.showAccess=true}.buttonStyle(SmallButton())}
             }
             Spacer()
         }.frame(maxWidth:.infinity)
     }
     private var footer:some View {
-        let ready = [!flow.sources.isEmpty && flow.file == nil,!flow.selected.isEmpty,flow.outstanding == 0 && !flow.changes.isEmpty,flow.approved,true][page]
-        let label = ["智能分析",flow.conflicts.isEmpty ? "查看合并预览" : "处理冲突","查看合并预览","开始合并","打开结果目录"][page]
+        let ready = [!flow.sources.isEmpty && flow.file == nil,flow.plan?.archiveOnly==false && (!flow.conflicts.isEmpty || !flow.changes.isEmpty),flow.outstanding == 0 && !flow.changes.isEmpty,flow.approved,true][page]
+        let label = ["浏览备份内容",flow.conflicts.isEmpty ? "查看还原计划" : "处理冲突","查看还原计划","确认还原","打开结果目录"][page]
         return HStack(spacing:20) {
             if page != 0 && page != 4 { Button { flow.back() } label: { Label("上一步",systemImage:"chevron.left") }.buttonStyle(.plain).foregroundStyle(accent) }
+            if page == 0 && ready {Button("只读浏览，不比对本机") {flow.analyze(m,only:true)}.buttonStyle(SmallButton())}
             if page == 0 { Text(flow.file == nil ? "可随时退出，原备份不变" : "请先解锁并添加，或取消当前文件").foregroundStyle(muted) }
-            if page == 1 || page == 2 { Text("已选 \(flow.selected.count) 项  ·  冲突 \(flow.conflicts.count) 项  ·  去重 \(flow.chosen.reduce(0){$0+$1.duplicates}) 个版本").foregroundStyle(muted) }
+            if page == 1 || page == 2 {
+                let total=flow.chosen.flatMap(\.versions).filter{$0.source>=0}.reduce(Int64(0)){$0+$1.bytes}
+                Text("已选 \(flow.selected.count) 项  ·  \(ByteCountFormatter.string(fromByteCount:total,countStyle:.file))  ·  冲突 \(flow.conflicts.count) 项").lineLimit(1).foregroundStyle(muted).help("所选备份各版本合计，实际还原会去重")
+            }
             Spacer()
+            if page == 1 {Button("导出所选…"){flow.export(m,flow.chosen)}.buttonStyle(SmallButton()).disabled(flow.selected.isEmpty)}
             Button { flow.advance(m) } label: { HStack { Text(label).font(.headline);Image(systemName:ready ? "arrow.right" : "lock") } }.buttonStyle(ActionStyle()).disabled(!ready)
         }
     }
@@ -323,28 +369,10 @@ struct MergeWizard:View {
         VStack(spacing:0) {
             header
             VStack(alignment:.leading,spacing:0) {
-                switch page { case 0:addSources;case 1:selection;case 2:resolve;case 3:review;default:finish }
+                switch page { case 0:addSources;case 1:ShelfView(m:m,flow:flow);case 2:resolve;case 3:review;default:finish }
             }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).padding(.horizontal,26).padding(.vertical,17)
             Divider();footer.padding(.horizontal,26).padding(.vertical,15)
         }.enamel(.panel,24,4).chromePanel().disabled(m.job != nil)
-        .sheet(item:$flow.detail) { r in
-            VStack(alignment:.leading,spacing:13) {
-                Text(r.name).font(.title3.bold()).lineLimit(2)
-                Text(r.key+(r.taskID.map { "  ·  ID: "+$0 } ?? "")).textSelection(.enabled).foregroundStyle(muted)
-                ScrollView {
-                    VStack(alignment:.leading,spacing:12) {
-                        ForEach(r.versions,id:\.source) { v in
-                            Text(flow.name(v.source)+"   ·   "+v.detail).font(.headline)
-                            if flow.sources.indices.contains(v.source) { Text(flow.sources[v.source].file.path).font(.caption).textSelection(.enabled).foregroundStyle(muted) }
-                            if let text=v.taskText { Text(text).textSelection(.enabled) }
-                            else if let text=v.excerpt { Text(text).font(.system(size:12,design:.monospaced)).textSelection(.enabled) }
-                            Text("内容指纹  "+String(v.digest.prefix(20))).font(.system(size:11,design:.monospaced)).foregroundStyle(muted)
-                            Divider()
-                        }
-                    }.frame(maxWidth:.infinity,alignment:.leading)
-                }
-                HStack { Spacer(); Button("完成") { flow.detail=nil }.keyboardShortcut(.defaultAction) }
-            }.padding(24).frame(width:585,height:430).background(surface)
-        }
+        .sheet(item:$flow.detail) { r in ReaderPanel(m:m,flow:flow,row:r) }
     }
 }

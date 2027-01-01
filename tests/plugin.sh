@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$(mktemp -d /private/tmp/AgentPort-Plugins.XXXXXXXX)
+fixture() { [[ "$root" == /private/tmp/AgentPort-Plugins.???????? && ! -L "$root" && "$(cd "$root" && pwd -P)" == "$root" ]]; }
+fixture || exit 1
+trap 'if fixture; then rm -rf -- "${root:?}"; fi' EXIT
+mkdir "$root/home" "$root/tmp"
+swiftc -DTEST_FIXTURES -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
+  src/{Archive,Engine,Transfer,Versions,Delivery,Portable,Merge,Inventory,LocalGuard,PluginShelf,Extract}.swift tests/PluginChecks.swift -o "$root/Checks"
+profile="$PWD/tests/isolated.sb"
+(
+  cd "$root"
+  env -i PATH=/usr/bin:/bin HOME="$root/home" TMPDIR="$root/tmp" CFFIXED_USER_HOME="$root/home" \
+    /usr/bin/sandbox-exec -D REAL_HOME="$HOME" -D TEST_ROOT="$root" -f "$profile" "$root/Checks" "$root"
+)

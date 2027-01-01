@@ -11,9 +11,9 @@ let fm = FileManager.default
 let corrupt = Failure("密码不正确，或备份包已损坏、不完整。没有替换任何数据。")
 private let block = 1 << 20
 // Older readers must not silently ignore light-mode or authorization guards.
-private let magic = Data("APORT002".utf8)
+private let magic = Data("APORT003".utf8)
 func supportedArchiveHeader<T:Collection>(_ bytes:T) -> Bool where T.Element == UInt8 {
-    bytes.starts(with:magic) || bytes.starts(with:"APORT001".utf8)
+    bytes.starts(with:magic) || bytes.starts(with:"APORT002".utf8) || bytes.starts(with:"APORT001".utf8)
 }
 private func number<T: FixedWidthInteger>(_ n: T) -> Data {
     withUnsafeBytes(of: n.bigEndian) { Data($0) }

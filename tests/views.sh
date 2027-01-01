@@ -14,7 +14,8 @@ for name in 'DeepSeek Harness' WorkBuddy; do
     cp "$icon" "$root/Demo/Applications/$name.app/Contents/Resources/icon.icns"
   fi
 done
-swiftc -DUI_TEST -swift-version 5 -target "$(uname -m)-apple-macosx13.0" src/*.swift tests/Views.swift tests/ChromeChecks.swift -o "$root/Views"
+bash tests/zstd.sh "$(uname -m)" "$root/zstd.a"
+swiftc -DUI_TEST -DPORT_ZSTD -swift-version 5 -target "$(uname -m)-apple-macosx13.0" src/*.swift "$root/zstd.a" tests/Views.swift tests/ChromeChecks.swift -o "$root/Views"
 profile="$PWD/tests/isolated.sb"
 (
   cd "$root"

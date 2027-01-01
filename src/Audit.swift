@@ -45,6 +45,7 @@ struct AuditButton:View {
 private final class CopyStatus:ObservableObject { @Published var done=false }
 struct AuditView:View {
     let notes:[String]
+    var comparison:[String]=[]
     @StateObject private var copied=CopyStatus()
     @Environment(\.dismiss) private var dismiss
     var body:some View {
@@ -53,6 +54,7 @@ struct AuditView:View {
             Text("只检查常用位置，不验证登录状态，不运行插件。未检测到不代表缺失。").foregroundStyle(muted)
             ScrollView {
                 VStack(alignment:.leading,spacing:12) {
+                    ForEach(comparison.indices,id:\.self) { i in Text(verbatim:comparison[i]).frame(maxWidth:.infinity,alignment:.leading) }
                     ForEach(notes.indices,id:\.self) { i in Text("•  "+notes[i]).frame(maxWidth:.infinity,alignment:.leading) }
                     Divider(); Text("给 Agent 的排查指令").font(.headline)
                     Text(diagnosticPrompt(notes)).textSelection(.enabled).lineSpacing(3).padding(13).enamel(.field)

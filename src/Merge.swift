@@ -39,7 +39,28 @@ private func importedTask(_ input:Object,_ id:String) -> Object {
 struct MergeVariant {
     let source:Int, file:URL, digest:String, bytes:Int64, detail:String
     fileprivate var task:Object? = nil
+    var associatedKeys:[String] = []
+    var guidance:String? = nil
+    var taskData:Data? {
+        guard let task, let id=(task["record"] as? Object)?["id"] as? String else { return nil }
+        return try? canonical(importedTask(task,id))
+    }
     var taskText:String? { (task?["record"] as? Object)?["prompt"] as? String }
+    var taskDate:Date? {
+        guard let raw=(task?["record"] as? Object)?["scheduledAt"] as? String else {return nil}
+        let iso=ISO8601DateFormatter();iso.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
+        return iso.date(from:raw) ?? ISO8601DateFormatter().date(from:raw)
+    }
+    // Only allow explicit opt-in for a fresh future task, with no inherited
+    // session, workspace, reservation, or duplicated destination.
+    var canKeepActive:Bool {
+        guard let task,(task["status"] as? String)=="active",task["pendingDelivery"]==nil,
+              let target=task["target"] as? Object,target["kind"] as? String=="new",
+              let create=target["create"] as? Object,create.count==1,
+              let destination=create["destination"] as? Object,destination.count==1,
+              destination["kind"] as? String=="default",let date=taskDate,date.timeIntervalSinceNow>300 else {return false}
+        return true
+    }
     var excerpt:String? {
         guard ["md","txt","csv","rst","swift","py","js","ts","jsonl"].contains(file.pathExtension.lowercased()),
               let st = try? info(file), st.st_mode & S_IFMT == S_IFREG,
@@ -54,6 +75,7 @@ struct MergeRow:Identifiable {
     let key:String, root:String, category:String, name:String, separate:Bool
     var taskID:String? = nil
     var versions:[MergeVariant] = []
+    var fragment:PreferenceSlice? = nil
     var id:String { taskID.map { "task:"+$0 } ?? "path:"+key }
     var product:String { products.first(where:{ $0.id == clientID(root) })?.name ?? String(root.dropFirst(6)) }
     var unique:[MergeVariant] {
@@ -127,7 +149,7 @@ private func fingerprint(_ url:URL,_ tick:() throws -> Void) throws -> (String,I
     try visit(url,0)
     return (sha.finalize().map { String(format:"%02x",$0) }.joined(),bytes)
 }
-private func variant(_ src:Int,_ url:URL,_ tick:() throws -> Void) throws -> MergeVariant {
+func variant(_ src:Int,_ url:URL,_ tick:() throws -> Void) throws -> MergeVariant {
     let (hash,size) = try fingerprint(url,tick)
     let st = try info(url)
     let date = Date(timeIntervalSince1970:Double(st?.st_mtimespec.tv_sec ?? 0))
@@ -136,7 +158,12 @@ private func variant(_ src:Int,_ url:URL,_ tick:() throws -> Void) throws -> Mer
 private func taskVersion(_ source:Int,_ url:URL,_ item:Object,_ id:String) throws -> MergeVariant {
     let rec = item["record"] as! Object
     let data = try canonical(importedTask(item,id))
-    let detail = [rec["title"],rec["kind"],rec["scheduledAt"]].compactMap { $0 as? String }.joined(separator:" · ")
+    let kinds=["after":"延时一次","at":"指定时间","every":"按间隔重复","daily":"每天","weekly":"每周","cron":"自定义周期","rrule":"自定义周期"]
+    let raw=rec["scheduledAt"] as? String ?? ""
+    let iso=ISO8601DateFormatter();iso.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
+    let when=(iso.date(from:raw) ?? ISO8601DateFormatter().date(from:raw))?.formatted(date:.abbreviated,time:.shortened) ?? raw
+    let state=["paused":"已暂停","ended":"已结束","inactive":"已结束","active":"原机启用"][item["status"] as? String ?? "active"] ?? "状态未知"
+    let detail = [kinds[rec["kind"] as? String ?? ""] ?? "任务",when,state].joined(separator:" · ")
     return MergeVariant(source:source,file:url,digest:hashText(data),bytes:Int64(data.count),detail:detail,task:item)
 }
 final class MergeLab {
@@ -159,7 +186,7 @@ final class MergeLab {
             sources.append(MergeSource(file:file,dir:tmp,report:report))
         } catch { try? fm.removeItem(at:tmp); throw error }
     }
-    func analyze(progress:ProgressSink) throws -> MergePlan {
+    func analyze(archiveOnly:Bool=false,progress:ProgressSink) throws -> MergePlan {
         guard !closed, !sources.isEmpty else { throw Failure("请先添加备份包。") }
         var rows=[String:MergeRow](), skipped=0, processed=Stats(), total=Stats()
         var sessionPaths = [String:String](), indexedSessions = false
@@ -171,8 +198,8 @@ final class MergeLab {
         func tasks(_ file:URL,_ src:Int) throws -> Bool {
             if !taskChecked {
                 taskChecked = true
-                let dest = try checked(home,schedulePath)
-                if try info(dest) != nil {
+                let dest = try archiveOnly ? home.child(schedulePath) : checked(home,schedulePath)
+                if !archiveOnly,try info(dest) != nil {
                     if let parsed = try? schedule(dest) { taskBase = parsed; taskHash = try fingerprint(dest,tick).0 }
                     else { allowTasks = false }
                 }
@@ -180,7 +207,7 @@ final class MergeLab {
             guard allowTasks, let parsed = try? schedule(file) else { return false }
             for (id,item) in parsed {
                 let title = (item["record"] as! Object)["title"] as! String
-                var row = rows["task:"+id] ?? MergeRow(key:schedulePath,root:".dsh",category:"定时任务",name:title,separate:false,taskID:id)
+                var row = rows["task:"+id] ?? MergeRow(key:schedulePath,root:".dsh",category:"定时任务",name:title,separate:archiveOnly,taskID:id)
                 if row.versions.isEmpty, let local=taskBase[id] { row.versions.append(try taskVersion(-1,home.child(schedulePath),local,id)) }
                 row.versions.append(try taskVersion(src,file,item,id)); rows[row.id] = row
             }
@@ -197,11 +224,12 @@ final class MergeLab {
                     let isDir = kind == S_IFDIR, name = key.components(separatedBy:"/").last!
                     // Old archives may still contain environment files. Never
                     // propose them as an active workspace merge.
-                    if project && [".env",".env.local",".credentials.yaml",".credentials.json","auth.json","oauth_creds.json","relay-device-credentials.json"].contains(name.lowercased()) {skipped += 1;return}
+                    if [".env",".env.local",".credentials.yaml",".credentials.json","auth.json","oauth_creds.json","relay-device-credentials.json","keyblob","login-device-nonce","cookies","login data"].contains(name.lowercased()) {skipped += 1;return}
                     let lower = key.lowercased()
+                    if lower == ".dsh/profiles/desktop/node_modules" { return } // handled by PluginShelf
                     if key == schedulePath, !isDir, try tasks(file,src) { processed.files += 1; return }
                     let sessionDir = isDir && key.hasPrefix(".dsh/sessions/") && depth == 3 && ((try? fm.contentsOfDirectory(atPath:file.path)) ?? []).contains { $0.hasPrefix("session.") && ($0.hasSuffix(".jsonl") || $0.hasSuffix(".jsonl.zstd")) }
-                    let opaque = (root.hasPrefix(support) && root != support+"Cursor/User") || ["node_modules",".git",".svn",".hg","cache","caches","indexeddb","leveldb","plugins","profiles"].contains(name.lowercased()) || name.lowercased().hasSuffix(".app")
+                    let opaque = (root.hasPrefix(support) && root != support+"Cursor/User") || ["node_modules",".git",".svn",".hg","cache","caches","indexeddb","leveldb","plugins"].contains(name.lowercased()) || name.lowercased().hasSuffix(".app")
                     if isDir && !sessionDir && !opaque {
                         for child in try fm.contentsOfDirectory(atPath:file.path).sorted() {
                             guard cleanName(child) else { skipped += 1; continue }
@@ -212,13 +240,25 @@ final class MergeLab {
                     let session = sessionDir || (!isDir && (lower.hasPrefix(".codex/sessions/") || lower.hasPrefix(".codex/archived_sessions/") || lower.hasPrefix(".claude/projects/")) && lower.hasSuffix(".jsonl"))
                     let sensitive = [".db",".db-shm",".db-wal",".sqlite",".sqlite3",".sqlite-wal",".sqlite-shm",".sqlite-journal",".sqlite3-wal",".sqlite3-shm"].contains { lower.hasSuffix($0) }
                     var destination = key
-                    if sessionDir {
+                    if sessionDir && !archiveOnly {
                         if !indexedSessions { sessionPaths = try localSessions(home); indexedSessions = true }
                         destination = sessionPaths[name] ?? key; sessionPaths[name] = destination
                     }
                     let config = [".codex/config.toml",".claude/settings.json",".gemini/settings.json",support+"Cursor/User/settings.json"].contains(key) && !isDir
-                    let separate = extra || opaque || sensitive || (!project && !session && !config)
-                    let category = separate ? "仅另存" : session ? "会话" : config ? "配置" : "工作区"
+                    let bucket = lower.hasPrefix(".dsh/attachments/v1/file-objects/") ? "file-objects" : "objects"
+                    let attachment = !isDir && name.count==64 && name.allSatisfy(\.isHexDigit) && key == ".dsh/attachments/v1/\(bucket)/"+name.prefix(2)+"/"+name
+                    var separate = extra || opaque || sensitive || (!project && !session && !config && !attachment)
+                    var category = separate ? "仅另存" : session ? "会话" : config ? "配置" : attachment ? "附件" : "工作区"
+                    if separate {
+                        if lower.contains("/skills/") { category="技能" }
+                        else if lower.contains("/agent-presets/") || lower.contains("/agents/") { category="Agent 预设" }
+                        else if ["mcp.json","mcp.yml","mcp.yaml",".mcp.json"].contains(name.lowercased()) { category="MCP 服务" }
+                        else if ["cordis.patch.yml","package.json","settings.json","config.json","keybindings.json"].contains(name) { category="配置" }
+                        else if lower.contains("/storages/") && key != schedulePath { category="插件数据" }
+                        else if extra {category="附加目录"}
+                    }
+                    // Content-addressed objects are immutable. Never replace an existing different object.
+                    if archiveOnly {separate=true}
                     var row = rows["path:"+destination] ?? MergeRow(key:destination,root:root,category:category,name:name,separate:separate)
                     guard row.separate == separate, !row.versions.contains(where:{$0.source == src}) else { throw Failure("目标路径冲突，请分开处理："+key) }
                     if !separate && row.versions.isEmpty {
@@ -231,6 +271,11 @@ final class MergeLab {
                     let v:MergeVariant
                     do { v = try variant(src,file,tick) }
                     catch { if opaque && error.localizedDescription.contains("符号链接") { skipped += 1; return }; throw error }
+                    if attachment && !separate {
+                        var digest=SHA256();let handle=try FileHandle(forReadingFrom:file);defer{try? handle.close()}
+                        while let part=try handle.read(upToCount:1<<20),!part.isEmpty {digest.update(data:part);try tick()}
+                        if digest.finalize().map({String(format:"%02x",$0)}).joined() != name || (row.local != nil && row.local?.digest != v.digest) {skipped += 1;return}
+                    }
                     processed.files += 1; processed.bytes += v.bytes
                     row.versions.append(v); rows[row.id] = row
                 }
@@ -239,12 +284,60 @@ final class MergeLab {
         }
         let list = rows.values.sorted { ($0.separate ? 1:0, $0.taskID == nil ? 1:0, $0.conflict ? 0:1,$0.key,$0.id) < ($1.separate ? 1:0, $1.taskID == nil ? 1:0,$1.conflict ? 0:1,$1.key,$1.id) }
         try progress(TransferUpdate(.done,"分析完成",processed,nil,1))
-        return MergePlan(home:home,sources:sources,rows:list,skipped:skipped,base:taskBase,taskHash:taskHash)
+        return MergePlan(home:home,sources:sources,rows:list,skipped:skipped,base:taskBase,taskHash:taskHash,archiveOnly:archiveOnly)
     }
 }
 
 private struct Delivery {
     let key:String, draft:URL, expected:String?, previous:URL
+}
+// Narrow preference patches: never activate scripting, tool permissions, accounts,
+// providers, terminal commands or general user-supplied keys as part of a patch.
+struct PreferenceSlice {
+    let target:String,category:String,baseHash:String?
+    static func object(_ file:URL,missingOK:Bool=false) throws -> [String:Any] {
+        guard let st=try info(file) else {if missingOK {return [:]};throw changedSinceScan}
+        guard st.st_mode & S_IFMT == S_IFREG,st.st_size < 4<<20,
+              let o=try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as? [String:Any] else {throw changedSinceScan}
+        return o
+    }
+    static func fields(_ obj:[String:Any],_ category:String) -> [String:Any] {
+        let keys=category=="界面设置" ? ["workbench.colorTheme","workbench.iconTheme","editor.fontSize","editor.fontFamily","editor.lineHeight","window.zoomLevel","theme"] : ["model"]
+        return obj.filter { key,value in
+            guard keys.contains(key) else {return false}
+            if let str=value as? String {return !str.isEmpty && str.utf8.count<=120 && str.rangeOfCharacter(from:.controlCharacters)==nil && !str.contains("://") && !str.hasPrefix("sk-")}
+            if let n=value as? NSNumber {return category=="界面设置" && (-8...256).contains(n.doubleValue)}
+            return false
+        }
+    }
+    static func split(_ row:MergeRow,sources:[MergeSource],tick:() throws -> Void) throws -> [MergeRow] {
+        guard [".claude/settings.json",".gemini/settings.json",support+"Cursor/User/settings.json"].contains(row.key) else {return []}
+        var result=[MergeRow]()
+        let base=try row.local.map {try object($0.file)} ?? [:]
+        for category in ["界面设置","模型设置"] {
+            var part=MergeRow(key:row.root+"/AgentPort-偏好/"+category+".json",root:row.root,category:category,name:category+" · "+row.product,separate:row.separate)
+            part.fragment=Self(target:row.key,category:category,baseHash:row.local?.digest)
+            for v in row.versions {
+                let obj=v.source<0 ? base : try object(v.file)
+                let selected=fields(obj,category)
+                guard !selected.isEmpty else {continue}
+                let data=try canonical(selected)
+                if v.source<0 {
+                    // Hash uses the same framing as a regular file, without copying local values to disk.
+                    let hash=hashText(Data("F\(data.count):".utf8)+data)
+                    part.versions.append(MergeVariant(source:-1,file:v.file,digest:hash,bytes:Int64(data.count),detail:"仅对比以下字段："+selected.keys.sorted().joined(separator:"、")))
+                } else {
+                    let dir=sources[v.source].dir.child("lib-settings-"+UUID().uuidString);try mkdirPrivate(dir)
+                    let file=dir.child(category+".json");try data.write(to:file,options:.withoutOverwriting)
+                    var piece=try variant(v.source,file,tick)
+                    piece.guidance="只更新以下字段，其余设置保留："+selected.keys.sorted().joined(separator:"、")+"。目标："+row.key
+                    part.versions.append(piece)
+                }
+            }
+            if part.versions.contains(where:{$0.source>=0}) {result.append(part)}
+        }
+        return result
+    }
 }
 private func localSessions(_ home:URL) throws -> [String:String] {
     var paths = [String:String]()
@@ -266,11 +359,22 @@ private func exclusiveMove(_ from:URL,_ to:URL) throws {
     guard renamex_np(from.path,to.path,UInt32(RENAME_EXCL)) == 0 else { throw Failure("无法安全切换：\(to.path)。请检查空间、权限及同卷要求。") }
 }
 struct MergePlan {
-    let home:URL, sources:[MergeSource], rows:[MergeRow], skipped:Int
+    let home:URL, sources:[MergeSource]
+    var rows:[MergeRow]
+    let skipped:Int
     fileprivate let base:Tasks, taskHash:String?
+    let archiveOnly:Bool
     var comparisons:[[VersionRow]] { sources.map { ClientProbe(home:home).compare($0.report.overview) } }
-    func apply(_ choices:[String:MergeChoice],app:URL,beforeCommit:() throws -> Void,progress:ProgressSink) throws -> MergeResult {
+    func apply(_ choices:[String:MergeChoice],app:URL,keepActive:Set<String>=[],beforeCommit:() throws -> Void,progress:ProgressSink) throws -> MergeResult {
+        guard !archiveOnly else {throw Failure("只读浏览中不能还原，请使用独立导出。")}
         let selected = rows.filter { $0.changes(choices[$0.id] ?? .skip) }
+        let opted=selected.filter{keepActive.contains($0.id)}
+        func checkActivation() throws {
+            guard opted.count==keepActive.count, opted.allSatisfy({r in
+                r.taskID != nil && r.versions.count==1 && r.local==nil && r.versions.first?.canKeepActive==true
+            }) else {throw Failure("仅允许明确选中的单来源新任务保持启用，且必须至少 5 分钟后执行并使用默认位置的新会话。请改为暂停后再还原。")}
+        }
+        try checkActivation()
         guard !selected.isEmpty else { throw Failure("请至少选择一项要迁移的内容。") }
         let folder = home.child("AgentPort 合并结果 "+timestamp())
         let pending = folder.child(".pending")
@@ -279,6 +383,7 @@ struct MergePlan {
         defer { if !keep { try? fm.removeItem(at:folder) } }
         try mkdirPrivate(pending)
         var deliveries = [Delivery](), saved = 0, tasks = base, taskChange = false
+        var settings=[String:[(PreferenceSlice,MergeVariant)]]()
         var log = ["合并记录 · 被替换的原件按相对路径保存在「原件」中。恢复前请退出相应客户端。"]
         for (i,source) in sources.enumerated() { log.append(sourceName(i)+"："+source.file.lastPathComponent) }
         var index = 0
@@ -301,7 +406,8 @@ struct MergePlan {
             for (rank,v) in variants.enumerated() where v.source >= 0 && v.digest != row.local?.digest {
                 if let id=row.taskID, let item=v.task {
                     let newID = rank == 0 ? id : "agentport-"+String(hashText(Data((id+":"+v.digest).utf8)).prefix(32))
-                    let imported = importedTask(item,newID)
+                    var imported = importedTask(item,newID)
+                    if keepActive.contains(row.id) {imported["status"]="active";log.append("  用户单独确认保留原机启用状态："+newID)}
                     if rank > 0, let old = tasks[newID] {
                         if try canonical(importedTask(old,newID)) == canonical(imported) { continue }
                         throw Failure("此任务的合并副本已被修改，不能自动覆盖："+row.name)
@@ -309,6 +415,8 @@ struct MergePlan {
                     if rank == 0 && base[id] == nil && tasks[id] != nil { throw Failure("任务编号冲突，请分开处理。") }
                     tasks[newID] = imported; taskChange = true
                     log.append("  \(sourceName(v.source)) → \(newID)")
+                } else if let part=row.fragment, !row.separate, rank == 0 {
+                    settings[part.target,default:[]].append((part,v))
                 } else {
                     let active = !row.separate && rank == 0
                     let output = try active ? pending.child(UUID().uuidString) : checked(folder,"另存/"+sourceName(v.source)+"/"+row.key,create:true)
@@ -319,6 +427,21 @@ struct MergePlan {
                 }
             }
             index += 1
+        }
+        for (key,fragments) in settings {
+            guard let first=fragments.first?.0 else {continue}
+            let current=try checked(home,key)
+            var document=try PreferenceSlice.object(current,missingOK:true)
+            for (part,v) in fragments {
+                guard part.baseHash==first.baseHash,try fingerprint(v.file,tick).0==v.digest else {throw changedSinceScan}
+                let patch=try PreferenceSlice.object(v.file)
+                guard try canonical(PreferenceSlice.fields(patch,part.category))==canonical(patch) else {throw changedSinceScan}
+                for (k,value) in patch {document[k]=value}
+            }
+            let draft=pending.child(UUID().uuidString)
+            try canonical(document).write(to:draft,options:.withoutOverwriting)
+            try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:draft.path)
+            try enqueue(key,draft,first.baseHash)
         }
         if taskChange {
             let draft = pending.child("schedule.json")
@@ -348,6 +471,7 @@ struct MergePlan {
         try tick()
         for d in deliveries { try verify(d); try tick() }
         try beforeCommit()
+        try checkActivation()
         let sessionWrites = deliveries.filter { $0.key.hasPrefix(".dsh/sessions/") }
         if !sessionWrites.isEmpty {
             let paths = try localSessions(home)

@@ -185,7 +185,7 @@ import Foundation
         }
         let unpacked=base.child("FreshMac")
         let inner=zip.deletingPathExtension().lastPathComponent+".aport"
-        try expect(try command("/usr/bin/ditto",["-x","-k",zip.path,unpacked.path]) && fm.contentsOfDirectory(atPath:unpacked.path)==[inner] && readPack(unpacked.child(inner),password:pass,progress:noop)==summary,"系统解压 1.92 新包只有同名加密 .aport，不含 App 或说明")
+        try expect(try command("/usr/bin/ditto",["-x","-k",zip.path,unpacked.path]) && fm.contentsOfDirectory(atPath:unpacked.path)==[inner] && readPack(unpacked.child(inner),password:pass,progress:noop)==summary,"系统解压 1.93 新包只有同名加密 .aport，不含 App 或说明")
         try expect(try command("/usr/bin/codesign",["--verify","--strict","--all-architectures",external.path]) && fm.isExecutableFile(atPath:external.child("Contents/MacOS/AgentPort").path),"独立同行应用启动位和双架构签名完整")
         let renamed=base.child("手动改名.zip")
         try fm.copyItem(at:zip,to:renamed)
@@ -221,15 +221,15 @@ import Foundation
         let (_,excluded)=try makeDelivery(discover(newSource),home:newSource,parent:redirected,app:appInSource,password:pass,progress:noop)
         try expect(excluded.stats.files==1 && excluded.stats.skipped==1 && excluded.stats.bytes==small.count,"工作区内改名的运行应用也不会进入加密数据")
         events=[]
-        let conflict=base.child("Collision"), alt=conflict.child("AgentPort 1.92.app")
+        let conflict=base.child("Collision"), alt=conflict.child("AgentPort 1.93.app")
         try set(conflict,"AgentPort.app/Contents/Info.plist",small)
         _=try makeDelivery(selected,home:src,parent:conflict,app:app,password:pass,progress:noop)
         try expect(try Data(contentsOf:conflict.child("AgentPort.app/Contents/Info.plist"))==small && command("/usr/bin/codesign",["--verify","--strict","--all-architectures",alt.path]) && companionURL(for:app,in:conflict)==alt,"旧应用不改动，另存并复用有版本号的同行应用")
         let blocked=base.child("Occupied");try mkdirPrivate(blocked)
         try fm.createSymbolicLink(at:blocked.child("AgentPort.app"),withDestinationURL:app)
-        try set(blocked,"AgentPort 1.92.app",small)
+        try set(blocked,"AgentPort 1.93.app",small)
         try reject("文件与符号链接同时占位时拒绝覆盖","占用") { _=try makeDelivery(selected,home:src,parent:blocked,app:app,password:pass,progress:noop) }
-        try expect(try Data(contentsOf:blocked.child("AgentPort 1.92.app"))==small && fm.destinationOfSymbolicLink(atPath:blocked.child("AgentPort.app").path)==app.path && fm.contentsOfDirectory(atPath:blocked.path).count==2,"占位文件和链接均未改变，未产生临时文件")
+        try expect(try Data(contentsOf:blocked.child("AgentPort 1.93.app"))==small && fm.destinationOfSymbolicLink(atPath:blocked.child("AgentPort.app").path)==app.path && fm.contentsOfDirectory(atPath:blocked.path).count==2,"占位文件和链接均未改变，未产生临时文件")
         let race=base.child("Race");try mkdirPrivate(race)
         try reject("发布时目标应用被抢占，禁止覆盖") { _=try makeDelivery(selected,home:src,parent:race,app:app,password:pass,beforePublish:{try set(race,"AgentPort.app",small)},progress:noop) }
         try expect(try Data(contentsOf:race.child("AgentPort.app"))==small && fm.contentsOfDirectory(atPath:race.path)==["AgentPort.app"],"并发写入的应用不被覆盖，未发布残缺压缩包")
@@ -248,7 +248,7 @@ import Foundation
         let restored=try readDelivery(env,home:freshDSH,password:pass,progress:noop)
         try expect(restored==rr && rr.overview.inventory==inventory && inventory.packages.first?.installed=="1.0.0","解锁后环境清单与源机预检一致")
         let protected=try Data(contentsOf:env)
-        try expect(protected.range(of:Data("example-plugin-192".utf8))==nil && protected.range(of:Data("APORT002".utf8)) != nil,"依赖名称不在 ZIP 中明文出现，旧读者不能忽略新保护规则")
+        try expect(protected.range(of:Data("example-plugin-192".utf8))==nil && protected.range(of:Data("APORT003".utf8)) != nil,"依赖名称不在 ZIP 中明文出现，旧读者不能忽略新保护规则")
         try reject("环境模式必须包含 DSH") { _=try pack(items.filter{$0.workspace},home:dsh,output:carry.child("missing.aport"),password:pass,flavor:.environment,progress:noop) }
         try reject("未声明环境模式不接受混入清单") { try Overview(ids:ids,date:Date(),origin:"",flavor:.light,inventory:inventory).validate() }
         let run=RestorePlan(home:freshDSH,file:env,report:rr,tag:timestamp())
@@ -257,13 +257,13 @@ import Foundation
         try expect(try info(freshDSH.child(".dsh/.ENV"))==nil && info(freshDSH.child(work+"/.env.local"))==nil && info(freshDSH.child(".dsh/.CREDENTIALS.yaml"))==nil,"已知授权及环境文件大小写变体不会进入归档")
         let (lite,lr)=try makeDelivery(items,home:dsh,parent:carry,app:app,password:pass,flavor:.light,progress:noop)
         try expect(lr.overview.inventory==nil && lr.stats.files<rr.stats.files && lr.overview.flavor == .light,"轻量包省略依赖目录和环境清单")
-        try expect(try BackupItem.scan(carry).map(\.title).contains(where:{$0.hasPrefix("环境迁移")}) && lite.lastPathComponent.contains("轻量备份"),"备份库区分轻量和环境迁移包")
+        try expect(try BackupItem.scan(carry).map(\.title).contains(where:{$0.hasPrefix("DSH")}) && lite.lastPathComponent.contains("自定义"),"默认包隐藏模式名，缩减范围显示自定义")
         try reject("轻量备份禁止直接替换已有 DSH 环境","轻量") {_=try RestorePlan(home:freshDSH,file:lite,report:lr,tag:timestamp()).inspect(app:app)}
         _=try RestorePlan(home:emptyDSH,file:lite,report:lr,tag:timestamp()).run(password:pass,app:app,beforeCommit:{},progress:noop)
         try expect(try info(emptyDSH.child(desktop+"node_modules"))==nil && info(emptyDSH.child(work+"/.venv"))==nil && Data(contentsOf:emptyDSH.child(work+"/deliverables/proof.txt"))==small,"空白目标可还原轻量包中的交付物，确实不含依赖")
         try set(dsh,desktop+mod+"package.json",Data(#"{"name":"example-plugin-192","version":"2.0.0"}"#.utf8))
         try reject("插件版本在预览后改变时禁止发布","预览") {_=try makeDelivery(items,home:dsh,parent:carry,app:app,password:pass,flavor:.environment,reviewedInventory:inventory,progress:noop)}
-        for version in ["1.0","1.1","1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91"] {
+        for version in ["1.0","1.1","1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91","1.92"] {
             let legacy = base.deletingLastPathComponent().child(version+"/legacy.aport")
             if !fm.fileExists(atPath:legacy.path) { continue }
             let fresh = base.child("NewMac"+version); try mkdirPrivate(fresh)
@@ -272,11 +272,11 @@ import Foundation
                 guard let oldZIP=entries.first(where:{$0.format=="旧版 ZIP" && $0.validHeader}) else {throw Failure("不能识别真实 1.7 ZIP")}
                 try expect(entries.count==2 && oldZIP.title=="DSH","启动扫描同时识别由 1.7 源码生成的 ZIP 和 APORT")
                 let parsed=try readDelivery(oldZIP.file,home:fresh,password:"fixture-only",progress:noop)
-                try expect(parsed.overview.ids==[".dsh"],"1.7 原始 ZIP 在 1.92 直接解锁校验")
+                try expect(parsed.overview.ids==[".dsh"],"1.7 原始 ZIP 在 1.93 直接解锁校验")
             }
             let oldReport = try readPack(legacy,password:"fixture-only",progress:noop)
             let oldRows = reader.compare(oldReport.overview)
-            try expect(oldRows.first?.source == (["1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91"].contains(version) ? "未检测到" : "旧包未记录") && oldRows.risk != nil && oldReport.overview.inventory == nil,"\(version) 旧包不误判为版本一致")
+            try expect(oldRows.first?.source == (["1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91","1.92"].contains(version) ? "未检测到" : "旧包未记录") && oldRows.risk != nil && oldReport.overview.inventory == nil,"\(version) 旧包不误判为版本一致")
             let oldPlan = RestorePlan(home:fresh,file:legacy,report:oldReport,tag:timestamp())
             let oldCopy = try oldPlan.run(password:"fixture-only",app:app,beforeCommit:{},progress:noop)
             try expect(try oldCopy == nil && Data(contentsOf:fresh.child(".dsh/sessions/example.json")) == Data("旧版模拟会话".utf8),"还原 \(version) 生成的旧版备份到空白主目录")

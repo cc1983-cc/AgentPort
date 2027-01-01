@@ -5,8 +5,8 @@
 <key>CFBundleName</key><string>AgentPort</string>
 <key>CFBundleDisplayName</key><string>AgentPort</string>
 <key>CFBundleExecutable</key><string>AgentPort</string>
-<key>CFBundleVersion</key><string>92</string>
-<key>CFBundleShortVersionString</key><string>1.92</string>
+<key>CFBundleVersion</key><string>93</string>
+<key>CFBundleShortVersionString</key><string>1.93</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AgentPort.icns</string>

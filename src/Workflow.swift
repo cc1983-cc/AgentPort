@@ -19,14 +19,14 @@ struct PortContent: View {
         }.padding(.leading,traffic.right+22).padding(.trailing,25).frame(height:max(60,traffic.height+14))
     }
     private var steps: [String] {
-        m.restore ? ["我的备份", "核对客户端版本", "确认还原范围", "文件已还原"] : ["选择备份内容", "备份方式与密码", "确认备份信息", "备份完成"]
+        m.restore ? (m.step==0 ? ["我的备份", "浏览与搜索", "确认还原计划", "完成与检查"] : ["我的备份", "替换前核对版本", "完全替换本机数据", "文件已还原"]) : ["选择备份内容", "保存位置与密码", "确认备份信息", "备份完成"]
     }
     private var hints: [String] {
-        m.restore ? ["选择文件并解锁", "检查兼容性", "查看新建与替换项", "检查迁移数据"] : ["选择本机应用", "保护迁移数据", "检查范围并打包", "拷贝到新设备"]
+        m.restore ? (m.step==0 ? ["选择文件并解锁", "可导出，不必还原", "保留原件，按需还原", "检查导入结果"] : ["选择文件并解锁", "检查兼容性", "查看新建与替换项", "检查迁移数据"]) : ["选择本机应用", "保护迁移数据", "检查范围并打包", "拷贝到新设备"]
     }
     private var next: String {
         if m.step == 3 { return m.restore ? "打开文件夹" : "在访达中显示 ZIP" }
-        return (m.restore ? ["校验并预览", "下一步：还原范围", "开始还原"] : ["下一步：方式与密码", m.flavor == .environment ? "检查环境并预览":"下一步：确认信息", "开始备份"])[m.step]
+        return (m.restore ? ["解锁并浏览", "下一步：替换范围", "确认替换"] : ["下一步：设置密码", "下一步：确认信息", "开始备份"])[m.step]
     }
     private var rail: some View {
         VStack(alignment:.leading,spacing:0) {
@@ -35,7 +35,7 @@ struct PortContent: View {
             AgentPortLogo(width:217).chromeLogo().frame(maxWidth:.infinity).padding(.top,3)
             Divider().padding(.vertical,19)
             VStack(alignment:.leading,spacing:0) {
-            Label(m.restore ? "还原到这台 Mac" : "从这台 Mac 备份",systemImage:"laptopcomputer").font(.system(size:13,weight:.semibold)).foregroundStyle(accent).padding(.bottom,17)
+            Label(m.restore ? (m.step==0 ? "浏览、导出与还原":"高级 · 整体替换") : "从这台 Mac 备份",systemImage:"laptopcomputer").font(.system(size:13,weight:.semibold)).foregroundStyle(accent).padding(.bottom,17)
             ForEach(0..<4,id:\.self) { i in
                 let active = m.step == i, done = i < m.step || m.step == 3
                 HStack(spacing:13) {
@@ -62,8 +62,8 @@ struct PortContent: View {
             guard !on else { return }
             if restore { m.openLibrary() } else { m.reset(); m.restore=false }
         } label: {
-            Label(restore ? "还原 · 备份库" : "备份",systemImage:restore ? "arrow.down.to.line" : "arrow.up.to.line")
-                .font(.system(size:13,weight:.semibold)).frame(width:restore ? 114:71,height:31)
+            Label(restore ? "我的备份" : "创建备份",systemImage:restore ? "books.vertical" : "arrow.up.to.line")
+                .font(.system(size:13,weight:.semibold)).frame(width:112,height:31)
                 .foregroundColor(on ? accent : muted).background { if on { Color.clear.enamel(.card,12,2) } }.contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -79,9 +79,6 @@ struct PortContent: View {
             Spacer()
             HStack(spacing:2) {
                 mode(false); mode(true)
-                Button { m.reset(); m.merging = true; m.reloadLibrary() } label: {
-                    Label("选择迁移与合并",systemImage:"square.stack.3d.up").font(.system(size:13,weight:.semibold)).fixedSize(horizontal:true,vertical:false).padding(.horizontal,9).frame(height:31).foregroundStyle(accent)
-                }.buttonStyle(.plain)
             }.padding(5).enamel(.field,16,0)
         }
     }
@@ -127,20 +124,21 @@ struct PortContent: View {
                 let columns=Array(repeating:GridItem(.flexible(),spacing:13),count:2)
                 LazyVGrid(columns:columns,spacing:13) { ForEach(m.groups) { sourceRow($0) } }.padding(.top,3)
                 Spacer(minLength:0)
-                if m.groups.count <= 4 { note("勾选应用即可带上已识别的设置、插件、任务和会话。默认工作区里的项目与交付物随所属应用备份。") }
+                if m.groups.count <= 4 { note(m.currentScope.customized || !m.omitWorkspaces.isEmpty ? "你缩小了备份范围。未勾选的内容不会保存，换机时请用按项还原。" : "默认带走已识别的聊天、任务、设置、插件和工作成果，并记录客户端版本。换机后可只拿回需要的内容。登录和授权请单独处理。") }
             }
             HStack {
                 if !m.inaccessible.isEmpty { Text("\(m.inaccessible.count) 处无法检查，请查看范围").foregroundStyle(caution) }
                 else if m.supportsEnvironment { Button {m.scanSource(review:false)} label:{Label("DSH 环境预检",systemImage:"list.bullet.clipboard")} }
                 else { Text(m.extras.isEmpty ? "其他位置的交付物可在备份范围中添加" : "另含 \(m.extras.count) 个附加目录").foregroundStyle(muted) }
                 Spacer()
-                Button { m.showPaths=true } label: { Label("备份范围与附加目录",systemImage:"slider.horizontal.3") }
+                Button { m.showPaths=true } label: { Label(m.currentScope.customized ? "自定义备份内容 · 已调整":"自定义备份内容",systemImage:"slider.horizontal.3") }
             }.buttonStyle(.plain).foregroundStyle(accent)
         }
     }
     private var settings: some View {
         VStack(alignment:.leading,spacing:11) {
-            FlavorPicker(m:m)
+            HStack { Label(m.currentScope.summary,systemImage:"checkmark.circle").foregroundStyle(accent);Spacer();Button("登录与授权") {m.showAccess=true}.buttonStyle(SmallButton()) }
+            Text(m.supportsEnvironment ? "自动记录 DSH 原机环境，换机后帮你找出缺少的插件和版本差异。" : "自动记录可识别的客户端版本。无需事先决定以后还原哪些内容。").foregroundStyle(muted).font(.system(size:12))
             Divider()
             Label("保存位置",systemImage:"externaldrive").font(.headline)
             Button { m.selectFolder(extra:false) } label: {
@@ -197,23 +195,23 @@ struct PortContent: View {
     private var review: some View {
         VStack(alignment:.leading,spacing:11) {
             if let plan = m.plan {
-                let mode=plan.report.overview.flavor?.name ?? "旧版备份"
+                let mode=plan.report.overview.scope?.summary ?? "整包替换"
                 Text(mode+"  ·  "+plan.report.overview.date.formatted(date:.abbreviated,time:.shortened) + "  ·  " + plan.report.stats.text + "  ·  跳过 \(plan.report.stats.skipped) 项").font(.system(size:12)).foregroundStyle(muted)
                 if let risk = m.comparison.risk { Text(risk).font(.system(size:12)).foregroundStyle(caution) }
             } else {
                 Label(m.parent.path,systemImage:"folder").lineLimit(1).truncationMode(.middle).help(m.parent.path)
-                Text(backupName(m.picked,flavor:m.flavor)).lineLimit(1).truncationMode(.middle).foregroundStyle(accent).help("示例名称，实际以开始时间为准")
+                Text(backupName(m.picked,flavor:m.flavor,scope:m.currentScope)).lineLimit(1).truncationMode(.middle).foregroundStyle(accent).help("示例名称，实际以开始时间为准")
                 Text("已选 \(m.selected.count) 款  ·  \(m.picked.count) 处数据  ·  已设置加密密码" + (m.inaccessible.isEmpty ? "" : "  ·  \(m.inaccessible.count) 处无法检查，未纳入")).foregroundStyle(m.inaccessible.isEmpty ? muted:caution)
             }
             if m.inventory != nil {ReportBanner(m:m)}
             if m.restore && m.policy?.needsConsent==true {
                 VStack(alignment:.leading,spacing:7) {
-                    Text("本机授权可能受影响 · 如需保持原登录，请改用选择合并").font(.headline).foregroundStyle(caution)
+                    Text("本机授权可能受影响 · 如需保持原登录，请改用按项还原").font(.headline).foregroundStyle(caution)
                     Toggle("我同意原授权仅留在还原前副本中，迁入后重新授权",isOn:$m.consent).toggleStyle(.checkbox)
                 }.padding(12).frame(maxWidth:.infinity,alignment:.leading).enamel(.alert)
             }
             Divider()
-            let lines = m.restore ? (m.policy?.lines ?? []) + m.preview : m.picked.map { $0.url.path }
+            let lines = m.restore ? (m.policy?.lines ?? []) + m.preview : m.currentScope.details + m.picked.map { $0.url.path }
             ScrollView {
                 VStack(alignment:.leading,spacing:13) {
                     ForEach(lines.indices,id:\.self) { i in
@@ -222,7 +220,7 @@ struct PortContent: View {
                     }
                 }
             }
-            note(m.restore ? "请退出客户端、停止后台任务。整目录替换，不合并；原件保留在主目录，未加密。只还原可信来源。" : "请保存工作并按 ⌘Q 退出所选应用，停止后台任务。备份会自动回读校验，独立凭证请另行授权。")
+            note(m.restore ? "请退出客户端并停止后台任务。整目录替换，不合并；原件未加密。备份中的启用任务可能在启动后运行，请先停用旧机任务。" : "请保存工作并按 ⌘Q 退出所选应用，停止后台任务。备份会自动回读校验，独立凭证请另行授权。")
         }
     }
     private var completed: some View {
@@ -239,7 +237,10 @@ struct PortContent: View {
     private var controls: some View {
         HStack {
             if m.step > 0 { Button(m.step == 3 ? "返回首页" : "上一步") { m.back() }.buttonStyle(.plain).foregroundStyle(accent) }
-            else { Text(m.restore ? "列表为包名摘要，解锁后核实内容，不写入目标。" : "仅迁移本地数据，不含客户端安装包").font(.system(size:12)).foregroundStyle(muted) }
+            else if m.restore {
+                Menu("高级选项") { Button("完全替换本机数据…") { m.advancedReplacement() }.disabled(!m.ready) }.fixedSize()
+                Text("浏览不会替换本机数据").font(.caption).foregroundStyle(muted)
+            } else { Text("仅迁移本地数据，不含客户端安装包").font(.system(size:12)).foregroundStyle(muted) }
             Spacer()
             Button { m.advance() } label: {
                 HStack(spacing:12) {
@@ -285,12 +286,13 @@ struct PortContent: View {
             NSApp.windows.first(where: { $0.title == "AgentPort" })?.standardWindowButton(.closeButton)?.isEnabled = !busy
         }
         .sheet(isPresented:$m.showPaths) { ScopeView(m:m) }
+        .sheet(isPresented:$m.showAccess) { AccessChecklist(m:m) }
         .sheet(isPresented:$m.showEnvironment) { EnvironmentSheet(m:m) }
         .sheet(isPresented:$m.showLibrary) { MergeLibrary(m:m) }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
             if m.job==nil && !m.listing && ((m.restore && m.step==0) || m.showLibrary) { m.reloadLibrary() }
         }
-        .sheet(isPresented:$m.showAudit) { AuditView(notes:m.audit) }
+        .sheet(isPresented:$m.showAudit) { AuditView(notes:m.audit,comparison:m.flow.healthNotes) }
         .alert("操作未完成",isPresented:Binding(get:{ !m.message.isEmpty }, set:{ if !$0 { m.message = "" } })) { Button("知道了") {} } message: { Text(m.message) }
     }
 }

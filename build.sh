@@ -7,8 +7,10 @@ cp AgentPort-Art/{AgentPort.icns,AgentPort-Logo.png,AgentPort-Logo-Dark.png} "$a
 cp Info.plist "$app/Contents/Info.plist"
 cp 使用说明.txt "$app/Contents/Resources/"
 cp 使用说明.txt release/
+cp vendor/zstd/LICENSE "$app/Contents/Resources/Zstandard-LICENSE.txt"
 for arch in arm64 x86_64; do
-  swiftc -O -whole-module-optimization -swift-version 5 -target "$arch-apple-macosx13.0" src/*.swift -o "build/$arch"
+  bash tests/zstd.sh "$arch" "build/zstd-$arch.a"
+  swiftc -O -whole-module-optimization -DPORT_ZSTD -swift-version 5 -target "$arch-apple-macosx13.0" src/*.swift "build/zstd-$arch.a" -o "build/$arch"
 done
 lipo -create build/arm64 build/x86_64 -output "$app/Contents/MacOS/AgentPort"
 plutil -lint "$app/Contents/Info.plist"

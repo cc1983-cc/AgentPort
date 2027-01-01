@@ -1,12 +1,12 @@
 import Foundation
 
-func backupName(_ sources:[Source], at date:Date = Date(), flavor:BackupFlavor = .full) -> String {
+func backupName(_ sources:[Source], at date:Date = Date(), flavor:BackupFlavor = .full,scope:BackupScope=BackupScope()) -> String {
     let f=DateFormatter(); f.locale=Locale(identifier:"en_US_POSIX"); f.dateFormat="yyyy-MM-dd_HH-mm-ss"
     let ids=Set(sources.map(\.group))
     var names=products.filter { ids.contains($0.id) }.map { $0.id == "dsh" ? "DSH" : $0.name.replacingOccurrences(of:" ",with:"") }
     if sources.contains(where:\.workspace) { names.append("含工作区") }
     if sources.contains(where:{$0.id.hasPrefix("extra:")}) { names.append("附加目录") }
-    if flavor != .full { names.insert(flavor.name,at:0) }
+    if flavor == .light || scope.customized {names.insert("自定义",at:0)}
     return "AgentPort_备份_"+f.string(from:date)+"_"+names.joined(separator:"+")+".zip"
 }
 func validateDestination(_ sources:[Source], parent:URL, app:URL) throws {
@@ -40,7 +40,7 @@ func companionURL(for app:URL, in parent:URL) throws -> URL {
     let origin = app.deletingLastPathComponent().resolvingSymlinksInPath()
     if let a=try info(origin),let b=try info(parent.resolvingSymlinksInPath()),a.st_dev == b.st_dev,a.st_ino == b.st_ino { return app }
     var vacant:URL?
-    let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.92"
+    let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.93"
     let alternate="AgentPort \(version).app"
     for name in ["AgentPort.app",alternate] {
         let dest=parent.child(name)
@@ -52,7 +52,7 @@ func companionURL(for app:URL, in parent:URL) throws -> URL {
     return vacant
 }
 
-func makeDelivery(_ sources:[Source],home:URL,parent:URL,app:URL,password:String,flavor:BackupFlavor = .full,reviewedInventory:DSHInventory?=nil,beforePublish:() throws -> Void = {},progress:ProgressSink) throws -> (URL,Report) {
+func makeDelivery(_ sources:[Source],home:URL,parent:URL,app:URL,password:String,flavor:BackupFlavor = .full,reviewedInventory:DSHInventory?=nil,scope:BackupScope=BackupScope(),beforePublish:() throws -> Void = {},progress:ProgressSink) throws -> (URL,Report) {
     guard password.count >= 8 else { throw Failure("密码至少需要 8 个字符。") }
     try validateDestination(sources,parent:parent,app:app)
     let companion=try companionURL(for:app,in:parent)
@@ -65,9 +65,10 @@ func makeDelivery(_ sources:[Source],home:URL,parent:URL,app:URL,password:String
     func packing(_ u:TransferUpdate) throws {
         try progress(TransferUpdate(u.phase,u.label,u.stats,u.total,u.fraction * 0.89))
     }
-    let report=try pack(sources,home:home,output:file,password:password,excludingApp:app,flavor:flavor,reviewedInventory:reviewedInventory,progress:packing)
+    let report=try pack(sources,home:home,output:file,password:password,excludingApp:app,flavor:flavor,reviewedInventory:reviewedInventory,scope:scope,progress:packing)
     _=try readPack(file,password:password,expected:report,progress:packing)
-    var dest=parent.child(backupName(sources,at:report.overview.date,flavor:flavor))
+    let written=Set(report.overview.ids)
+    var dest=parent.child(backupName(sources.filter{written.contains($0.id)},at:report.overview.date,flavor:flavor,scope:report.overview.scope ?? BackupScope()))
     if try info(dest) != nil { dest=parent.child(dest.deletingPathExtension().lastPathComponent+"_"+String(UUID().uuidString.prefix(6))+".zip") }
     let entry=payload.child(dest.deletingPathExtension().lastPathComponent+".aport")
     try moveNew(file,entry)

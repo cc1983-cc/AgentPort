@@ -74,6 +74,132 @@ func discover(_ home: URL, onError:(String)->Void = {_ in}) -> [Source] {
         return Source(id: path, url: url)
     }}
 }
+// Classify known locations, not the contents of private files. Unknown layouts
+// remain in "other"; a user never has to opt in to new categories by default.
+enum BackupPart:String,Codable,CaseIterable {
+    case sessions, attachments, tasks, settings, skills, plugins, workspace, runtime, models, cache, other
+    var label:String {
+        switch self {
+        case .sessions:return "聊天记录和历史会话"
+        case .attachments:return "会话附件"
+        case .tasks:return "定时任务"
+        case .settings:return "软件设置和插件清单"
+        case .skills:return "智能体预设和技能"
+        case .plugins:return "插件和插件数据"
+        case .workspace:return "工作区和交付物"
+        case .runtime:return "可重新安装的运行组件"
+        case .models:return "本地模型文件"
+        case .cache:return "缓存"
+        case .other:return "其他本地文件和数据库"
+        }
+    }
+}
+
+struct BackupScope:Codable,Equatable {
+    private var omitted=[String:Set<BackupPart>]()
+    init() {}
+    var customized:Bool {!omitted.isEmpty}
+    var summary:String {
+        customized ? "自定义 · 已排除 \(omitted.values.reduce(0){$0+$1.count}) 类内容" : "保存全部可迁移内容"
+    }
+    var details:[String] {
+        products.compactMap { app in
+            guard let parts=omitted[app.id] else {return nil}
+            return app.name+" 不含："+BackupPart.allCases.filter(parts.contains).map(\.label).joined(separator:"、")
+        }
+    }
+    func includes(_ group:String,_ part:BackupPart) -> Bool {omitted[group]?.contains(part) != true}
+    mutating func set(_ group:String,_ part:BackupPart,enabled:Bool) {
+        if enabled {
+            omitted[group]?.remove(part)
+            if omitted[group]?.isEmpty == true {omitted[group]=nil}
+        } else {omitted[group,default:[]].insert(part)}
+    }
+    func limited(to inputs:[Source]) -> Self {
+        let groups=Set(inputs.map(\.group));var scope=self
+        scope.omitted=omitted.filter{groups.contains($0.key)}
+        return scope
+    }
+    func validate() throws {
+        guard omitted.allSatisfy({ entry in !entry.value.isEmpty && products.contains{$0.id==entry.key && $0.id != "projects"} }) else {throw corrupt}
+    }
+    // A dropped parent also drops its optional runtime/cache/model content.
+    fileprivate func allows(_ route:ScopeRoute) -> Bool {
+        includes(route.group,route.part) && (route.parent.map{includes(route.group,$0)} ?? true)
+    }
+    // Prune a known, excluded subtree before opening it. An unclassified
+    // directory can still hold selected content, such as a task table. Profile
+    // roots also hold separately selectable settings and installed plugins.
+    fileprivate func prunes(_ source:Source,parts:[String]) -> Bool {
+        if source.id==".dsh" && parts.first=="profiles" && parts.count<3 {return false}
+        let route=ScopeRoute(source,parts:parts)
+        if route.part == .other {return false}
+        if route.part == .models,let name=parts.last,name.hasSuffix(".gguf") || name.hasSuffix(".safetensors") {return false}
+        return !allows(route)
+    }
+    fileprivate func inventory(_ value:DSHInventory,ids:[String]) -> DSHInventory {
+        let config=includes("dsh",.settings), modules=includes("dsh",.plugins)
+        let workspace=ids.contains(DSHInventory.workspaceID)
+        let pkgs:[DSHInventory.Package]=config ? value.packages.map { p in
+            DSHInventory.Package(name:p.name,declared:p.declared,installed:modules ? p.installed:nil)
+        }:[]
+        return DSHInventory(profile:true,workspace:workspace,system:value.system,cpu:value.cpu,tools:value.tools,
+            manifest:config && value.manifest,patch:config && value.patch,modules:modules && value.modules,
+            partial:value.partial || !modules || !config,packages:pkgs,
+            sessions:includes("dsh",.sessions) ? value.sessions:nil,tasks:includes("dsh",.tasks) ? value.tasks:nil,
+            attachments:includes("dsh",.attachments) ? value.attachments:nil,
+            deliverables:workspace && includes("dsh",.workspace) ? value.deliverables:nil)
+    }
+}
+
+// Bucket a file once. A workspace's cache, for example, is shown in the cache
+// row, but not exported when the workspace itself is excluded.
+private struct ScopeRoute:Hashable {
+    let group:String, part:BackupPart, parent:BackupPart?
+    init(_ source:Source,parts:[String]) {
+        group=source.group
+        let first=parts.first ?? "", last=parts.last ?? ""
+        var category:BackupPart = .other
+        if source.workspace {category = .workspace}
+        else if source.id.hasPrefix("Library/Preferences/") || source.id==".claude.json" {category = .settings}
+        else if !source.id.hasPrefix("extra:") {
+            if source.id==".dsh",first=="storages",parts.count>1 {
+                switch parts[1] {
+                case "schedule.json","schedule":category = .tasks
+                case "settings.json","config.json":category = .settings
+                case "skills","agent-presets","agent-presets.json":category = .skills
+                case "plugins","plugin-data":category = .plugins
+                default:break
+                }
+            } else if source.id==".dsh",first=="profiles" {
+                category = parts.dropFirst(2).first == "node_modules" ? .plugins:.settings
+            } else {
+                switch first {
+                case "sessions","archived_sessions","history","history.jsonl","session_index.jsonl","conversations","chats":category = .sessions
+                case "projects" where source.id==".claude":category = .sessions
+                case "attachments","uploads":category = .attachments
+                case "tasks","schedule","schedule.json","automations":category = .tasks
+                case "skills","agents","agent-presets","presets","commands","agents.md","claude.md":category = .skills
+                case "plugins","plugin-data","plugin-assets","extensions":category = .plugins
+                case "config","settings","config.toml","config.json","settings.json","settings.local.json","cordis.patch.yml","mcp.json","preferences":category = .settings
+                default:break
+                }
+            }
+        }
+        var special:BackupPart?
+        if !source.id.hasPrefix("extra:") {
+            for item in parts {
+                if ["cache","caches",".cache","gpucache","code cache","__pycache__"].contains(item) {special = .cache;break}
+                if ["node_modules",".venv"].contains(item) && category != .plugins {special = .runtime;break}
+                if ["models",".models"].contains(item) && !source.workspace {special = .models;break}
+            }
+            if special==nil && (last.hasSuffix(".gguf") || last.hasSuffix(".safetensors")) {special = .models}
+        }
+        parent=special != nil && category != .other ? category:nil
+        part=special ?? category
+    }
+}
+
 enum BackupFlavor:String,Codable,CaseIterable {
     case light, full, environment
     var name:String { switch self { case .light:return "轻量备份"; case .full:return "完整备份"; case .environment:return "环境迁移" } }
@@ -89,8 +215,10 @@ struct Overview: Codable, Equatable {
     var clients: [String:ClientVersion]? = nil
     var flavor:BackupFlavor? = nil
     var inventory:DSHInventory? = nil
+    var scope:BackupScope? = nil
     func validate() throws {
         guard !ids.isEmpty, ids.count <= 128, Set(ids).count == ids.count else { throw corrupt }
+        try scope?.validate()
         guard (flavor == .environment) == (inventory != nil) else { throw corrupt }
         if let inventory {
             guard ids.contains(".dsh") else {throw corrupt}
@@ -138,9 +266,49 @@ private func excluded(_ root: String, _ name: String, _ depth: Int, _ flavor:Bac
     if foldedIgnore.contains(folded) && (catalog[root]?.id != "projects" && catalog[root] != nil || folded != "lockfile") { return true }
     if folded == ".env" || folded == ".env.local" {return true}
     if flavor == .light && lightOmissions.contains(name) { return true }
-    if root == ".workbuddy" && depth == 1 && ["auth", "security", "machine-id"].contains(name) { return true }
+    if root == ".workbuddy" && depth == 1 && ["auth", "security", "machine-id"].contains(folded) { return true }
     if name.hasSuffix(".aport") || name == "AgentPort.app" || (name.hasPrefix("AgentPort 1.") && name.hasSuffix(".app")) || (name.hasPrefix("AgentPort_备份_") && name.hasSuffix(".zip")) { return true }
     return false
+}
+
+// A UI estimate never opens ordinary files or follows symlinks. Raw bytes are
+// not a prediction of the final compressed size, and partial counts are marked.
+struct BackupEstimate {
+    private var buckets=[ScopeRoute:Int64]()
+    private(set) var partial=false
+    func bytes(in scope:BackupScope) -> Int64 {
+        buckets.reduce(0){sum,entry in scope.allows(entry.key) ? sum+entry.value:sum}
+    }
+    func bytes(_ group:String,part:BackupPart) -> Int64 {
+        buckets.reduce(0){sum,entry in entry.key.group==group && entry.key.part==part ? sum+entry.value:sum}
+    }
+    func parts(_ group:String) -> [BackupPart] {
+        BackupPart.allCases.filter{part in buckets.keys.contains{$0.group==group && ($0.part==part || $0.parent==part)}}
+    }
+    static func scan(_ inputs:[Source],excludingApp:URL?=nil,cancelled:()->Bool={false}) throws -> BackupEstimate {
+        var result=BackupEstimate(),total:Int64=0
+        let active=try excludingApp.flatMap {try info($0.resolvingSymlinksInPath())}
+        func visit(_ source:Source,_ url:URL,_ relative:[String]) throws {
+            guard !cancelled() else {throw Failure("估算已取消。")}
+            guard relative.count<256,let st=try? info(url) else {result.partial=true;return}
+            if let active,active.st_dev==st.st_dev && active.st_ino==st.st_ino {return}
+            switch st.st_mode & S_IFMT {
+            case S_IFDIR:
+                guard let names=try? fm.contentsOfDirectory(atPath:url.path) else {result.partial=true;return}
+                for name in names where !excluded(source.id,name,relative.count+1,.full) {
+                    try autoreleasepool {try visit(source,url.child(name),relative+[name.lowercased()])}
+                }
+            case S_IFREG,S_IFLNK:
+                if relative.isEmpty && st.st_mode & S_IFMT == S_IFLNK {result.partial=true;return}
+                let size=st.st_mode & S_IFMT == S_IFLNK ? 0:st.st_size
+                guard size>=0,total<=Int64.max-size else {result.partial=true;return}
+                result.buckets[ScopeRoute(source,parts:relative),default:0] += size;total+=size
+            default:break
+            }
+        }
+        for source in inputs {try visit(source,source.url,[])}
+        return result
+    }
 }
 
 func checkSources(_ inputs: [Source], output: URL) throws {
@@ -154,8 +322,10 @@ func checkSources(_ inputs: [Source], output: URL) throws {
     }
 }
 
-func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludingApp:URL?=nil, flavor:BackupFlavor = .full, reviewedInventory:DSHInventory?=nil, progress: ProgressSink) throws -> Report {
+func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludingApp:URL?=nil, flavor:BackupFlavor = .full, reviewedInventory:DSHInventory?=nil, scope:BackupScope=BackupScope(), progress: ProgressSink) throws -> Report {
     try checkSources(inputs, output: output.deletingLastPathComponent())
+    let selection=scope.limited(to:inputs)
+    try selection.validate()
     let activeApp=try excludingApp.flatMap { try info($0.resolvingSymlinksInPath()) }
     let ids = inputs.map(\.id)
     let inventoryChanged=Failure("DSH 环境与预览不一致，请返回上一步重新扫描后再备份。")
@@ -166,18 +336,24 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludin
         inventory = try DSHInventory.scan(home:home,ids:ids)
         if let reviewedInventory,inventory != reviewedInventory {throw inventoryChanged}
     }
-    let meta = Overview(ids:ids, date:Date(), origin:home.path, clients:ClientProbe(home:home).snapshot(ids),flavor:flavor,inventory:inventory)
-    try meta.validate()
+    guard !ids.isEmpty,ids.count<=128,Set(ids).count==ids.count else {throw corrupt}
     var stats = Stats()
     var total = Stats(), rootIndex = 0
     var writer: PackWriter?
+    // For a filtered app, emit ancestors only when their first included file
+    // actually makes it into the stream. This avoids empty phantom roots.
+    var pending=[Entry](),included=[String]()
+    func beginLeaf() throws {
+        for item in pending {try writer?.record(item)}
+        pending.removeAll(keepingCapacity:true)
+    }
     // Compare both walks, including empty directories and same-size changes.
     struct Mark:Equatable {
         let inode:ino_t, size:off_t, mode:mode_t, seconds:Int, nanos:Int
         init(_ s:stat) { inode=s.st_ino; size=s.st_size; mode=s.st_mode; seconds=s.st_mtimespec.tv_sec; nanos=s.st_mtimespec.tv_nsec }
     }
     var scanned=[String:Mark]()
-    func visit(_ url: URL, root: String, depth: Int) throws {
+    func visit(_ url: URL, root: String, depth: Int,parts:[String]=[]) throws {
         guard depth < 256, let st = try info(url) else { throw Failure("文件消失或层级过深：\(url.path)。请退出相关程序后重试。") }
         if let activeApp,st.st_dev==activeApp.st_dev,st.st_ino==activeApp.st_ino {
             guard depth>0 else {throw Failure("不能把 AgentPort 自身作为备份来源。")}
@@ -198,14 +374,24 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludin
         try tick()
         let kind = st.st_mode & S_IFMT
         let date = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
+        if selection.customized {
+            let source=inputs[rootIndex]
+            if kind==S_IFDIR && selection.prunes(source,parts:parts) {stats.skipped+=1;return}
+            if (kind==S_IFREG || (kind==S_IFLNK && depth>0)) && !selection.allows(ScopeRoute(source,parts:parts)) {
+                stats.skipped+=1;return
+            }
+        }
         if kind == S_IFDIR {
-            try writer?.record(Entry(kind: "d", name: name, modified: date))
+            if writer != nil {
+                let directory=Entry(kind:"d",name:name,modified:date)
+                if selection.customized {pending.append(directory)} else {try writer?.record(directory)}
+            }
             for item in try fm.contentsOfDirectory(atPath: url.path) {
                 if excluded(root, item, depth+1, flavor) { stats.skipped += 1; continue }
-                try autoreleasepool { try visit(url.child(item), root: root, depth: depth+1) }
+                try autoreleasepool { try visit(url.child(item), root: root, depth: depth+1,parts:selection.customized ? parts+[item.lowercased()]:[]) }
             }
             guard let after = try info(url), Mark(st) == Mark(after) else { throw Failure("目录正在变化：\(url.path)。请停止写入后重试。") }
-            try writer?.record(Entry(kind: "end", name: ""))
+            if pending.isEmpty {try writer?.record(Entry(kind:"end",name:""))} else {pending.removeLast()}
         } else if kind == S_IFREG {
             guard let w = writer else { stats.bytes += st.st_size; stats.files += 1; return }
             let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
@@ -218,6 +404,7 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludin
             }
             let changed = Failure("文件正在变化：\(url.path)。请退出相关程序后重试。")
             guard unchanged() else { throw changed }
+            try beginLeaf()
             try w.record(Entry(kind: "f", name: name, size: st.st_size, permissions: st.st_mode & 0o777, modified: date))
             var left = st.st_size
             while left > 0 {
@@ -239,12 +426,20 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludin
                 target = String(repeating: "../", count: depth-1) + target.dropFirst(src.url.path.count+1)
             }
             guard safeLink(target, depth: depth-1) else { stats.skipped += 1; return }
+            try beginLeaf()
             try writer?.record(Entry(kind: "l", name: name, link: target)); stats.files += 1
         } else { stats.skipped += 1 }
     }
     for (i, src) in inputs.enumerated() {
+        let count=stats.files
         rootIndex = i; try visit(src.url, root: src.id, depth: 0)
+        if !selection.customized || count<stats.files {included.append(src.id)}
     }
+    guard !included.isEmpty else {throw Failure("所选类别中没有可备份的文件。请调整自定义内容，或恢复推荐设置。")}
+    let recorded:DSHInventory? = included.contains(".dsh") ? inventory.map {selection.customized ? selection.inventory($0,ids:included):$0}:nil
+    let storedFlavor:BackupFlavor = flavor == .environment && recorded == nil ? .full:flavor
+    let meta = Overview(ids:included,date:Date(),origin:home.path,clients:ClientProbe(home:home).snapshot(included),flavor:storedFlavor,inventory:recorded,scope:selection.customized ? selection:nil)
+    try meta.validate()
     total = stats; stats = Stats()
     try progress(TransferUpdate(.pack, "准备加密", stats, total, 0.05))
     let w = try PackWriter(output, password)
@@ -252,7 +447,7 @@ func pack(_ inputs: [Source], home: URL, output: URL, password: String, excludin
     var complete = false
     defer { if !complete { try? fm.removeItem(at: output) } }
     try w.record(meta)
-    for src in inputs { try visit(src.url, root: src.id, depth: 0) }
+    for (i,src) in inputs.enumerated() { rootIndex=i;try visit(src.url, root: src.id, depth: 0) }
     guard scanned.isEmpty, stats == total else { throw Failure("扫描后文件数量或大小发生变化，请退出相关程序后重试。") }
     if let inventory, try DSHInventory.scan(home:home,ids:ids) != inventory {throw inventoryChanged}
     try progress(TransferUpdate(.pack, "正在写入最后一块数据", stats, total, 0.75))

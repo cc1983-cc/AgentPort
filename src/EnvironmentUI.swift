@@ -46,27 +46,6 @@ extension Model {
     }
 }
 
-struct FlavorPicker:View {
-    @ObservedObject var m:Model
-    var body:some View {
-        VStack(alignment:.leading,spacing:10) {
-            HStack(spacing:10) {
-                ForEach(BackupFlavor.allCases,id:\.self) { kind in
-                    let active=m.flavor==kind
-                    Button { m.preferredFlavor=kind;m.inventory=nil } label:{
-                        HStack(spacing:7) {
-                            Image(systemName:kind == .environment ? "macbook.and.iphone" : kind == .light ? "hare" : "archivebox")
-                            Text(kind.name)
-                            if active {Image(systemName:"checkmark.circle.fill")}
-                        }.font(.system(size:13,weight:.semibold)).foregroundStyle(active ? accent:muted).frame(maxWidth:.infinity).frame(height:39).contentShape(Rectangle()).enamel(active ? .picked:.card,13,2)
-                    }.buttonStyle(.plain).disabled(kind == .environment && !m.supportsEnvironment).help(kind == .environment && !m.supportsEnvironment ? "需勾选 DSH 默认数据目录" : kind.hint)
-                }
-            }
-            Text(m.flavor.hint).font(.system(size:12)).foregroundStyle(m.flavor == .light ? caution:muted).fixedSize(horizontal:false,vertical:true)
-        }
-    }
-}
-
 struct ReportBanner:View {
     @ObservedObject var m:Model
     var body:some View {
@@ -77,7 +56,7 @@ struct ReportBanner:View {
             HStack(spacing:11) {
                 Tile(icon:"list.bullet.clipboard.fill",style:.teal,size:36)
                 VStack(alignment:.leading,spacing:4) {
-                    Text(m.restored != nil ? "DSH 还原后体检" : m.restore ? "DSH 源机环境清单" : "DSH 迁移前清单").font(.headline)
+                    Text(m.restored != nil ? "DSH 还原后体检" : m.restore ? "DSH 源机环境清单" : "DSH 原机环境 · 以勾选范围为准").font(.headline)
                     Text(data?.manifest==true ? "桌面直接依赖 \(count) 项  ·  \(unverified) 项本地版本未核实" : "未核实桌面依赖清单，请查看详情").font(.system(size:12)).foregroundStyle(muted)
                 }
                 Spacer()
@@ -145,7 +124,7 @@ struct EnvironmentSheet:View {
     private var authorization:some View {
         VStack(alignment:.leading,spacing:11) {
             Text("让目标机继续使用原授权？").font(.headline)
-            item("请用「选择迁移与合并」只导入需要的项目。整目录还原会移走旧目录，原授权文件只留在还原前副本里，不交给迁入的插件。","lock.shield",alert:true)
+            item("请用「我的备份 → 解锁并浏览」只导入需要的项目。整目录还原会移走旧目录，原授权文件只留在还原前副本里，不交给迁入的插件。","lock.shield",alert:true)
             Divider()
             Text("换机后逐项确认").font(.headline)
             item("在 DSH 的设置中核对模型提供商和密钥状态。若有缺项，在客户端重新授权，不要把密钥发给 Agent。","person.crop.circle")

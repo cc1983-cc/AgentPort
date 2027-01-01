@@ -39,11 +39,18 @@ import SwiftUI
             try put(user,profile+"cordis.patch.yml",Data("workspacePath: /Users/SampleMac/Documents/deepseek-harness/default-workspace\n".utf8))
             var tasks=[String:Any]()
             for id in ["one","two"] {
-                tasks[id]=["record":["id":id,"title":"示例 "+id,"prompt":"Sample","kind":"at","scheduledAt":"2099-01-01T01:00:00Z"],"status":"paused"] as [String:Any]
+                tasks[id]=["record":["id":id,"title":id=="one" ? "整理项目周报":"汇总本月读书笔记","prompt":"Sample","kind":"at","scheduledAt":"2099-01-01T01:00:00Z"],"status":"paused"] as [String:Any]
             }
             let schedule:[String:Any]=["unit":["name":"schedule","version":3] as [String:Any],"tables":["tasks":tasks],"global":NSNull()]
             try put(user,".dsh/storages/schedule.json",try JSONSerialization.data(withJSONObject:schedule))
-            try put(user,".dsh/sessions/AA/AB/session.jsonl",Data())
+            let chat = [
+                #"{"type":"session/title","data":{"title":"周末出行 · 湖边骑行计划"}}"#,
+                #"{"type":"user/message","data":{"role":"user","source":{"kind":"user"},"content":[{"type":"text","text":"帮我把周末的湖边骑行安排成半日路线，上午十点出发。"}]}}"#,
+                #"{"type":"assistant/message","data":{"message":{"role":"assistant","content":[{"type":"text","text":"10:00 从西门租车出发，沿北岸骑行 6 公里。11:00 到芦苇湾看水鸟，11:40 沿湖返回。"}]}}}"#,
+                #"{"type":"user/message","data":{"role":"user","content":[{"type":"text","text":"如果下雨呢？"}]}}"#,
+                #"{"type":"assistant/message","data":{"message":{"role":"assistant","content":[{"type":"text","text":"把集合地点换成湖边图书馆，在室内看摄影展，下午再决定是否骑车。"}]}}}"#
+            ].joined(separator:"\n")
+            try put(user,".dsh/sessions/AA/AB/session.jsonl",Data(chat.utf8))
             try put(user,".dsh/attachments/fixture",Data())
             try put(user,"Documents/deepseek-harness/default-workspace/deliverables/Example.txt",Data())
         }
@@ -52,8 +59,8 @@ import SwiftUI
         let app = NSApplication.shared
         app.applicationIconImage = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort.icns"))
         guard app.applicationIconImage?.isValid == true, AgentPortLogo.light?.isValid == true, AgentPortLogo.dark?.isValid == true,
-              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.92" else { throw Failure("missing icon, wordmark or version") }
-        print("PASS release 1.92 icon and both wordmarks decode")
+              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.93" else { throw Failure("missing icon, wordmark or version") }
+        print("PASS release 1.93 icon and both wordmarks decode")
         let model = Model()
         func waitForList(_ m:Model) throws {
             let until=Date(timeIntervalSinceNow:5)
@@ -123,7 +130,7 @@ import SwiftUI
             guard let img=v.bitmapImageRepForCachingDisplay(in:r) else { throw Failure("panel snapshot") }
             v.cacheDisplay(in:r,to:img);try img.representation(using:.png,properties:[:])!.write(to:root.child(name+".png"));print("RENDER",name,img.pixelsWide,img.pixelsHigh)
         }
-        try panel(ScopeView(m:model),"scope",NSSize(width:610,height:480))
+        try panel(ScopeView(m:model),"scope",NSSize(width:684,height:528))
         try put(home,".dsh/profiles/desktop/package.json",Data("DO_NOT_COPY".utf8))
         try put(home,"Documents/deepseek-harness/default-workspace/requirements.txt",Data("DO_NOT_COPY".utf8))
         let checks=postflight(model.picked.map(\.id),home:home),prompt=diagnosticPrompt(checks)
@@ -131,6 +138,7 @@ import SwiftUI
         try panel(AuditView(notes:checks),"audit",NSSize(width:610,height:485))
         print("PASS postflight only uses fixed labels and existence checks")
         try setup(home,revision:"1.2.5")
+        try panel(ScopeView(m:model),"scope-full",NSSize(width:684,height:528))
         try put(home,".dsh/.credentials.yaml",Data("SYNTHETIC".utf8))
         model.selected=["buddy"]
         guard model.flavor == .full else {throw Failure("invalid client flavor")}
@@ -142,7 +150,7 @@ import SwiftUI
         model.advance(); model.advance()
         guard model.step == 1 && !model.ready else { throw Failure("skipped password") }
         _ = try draw("settings-dark",.darkAqua)
-        model.preferredFlavor = .light; _=try draw("light-mode",.aqua);model.preferredFlavor = .environment
+        model.scope.set("dsh",.runtime,enabled:false); _=try draw("custom",.aqua);model.scope=BackupScope()
         model.pass = "fixture-only"; model.repeatPass = "fixture-only"; model.advance()
         try waitForJob()
         guard model.step == 2,model.inventory?.packages.count==3 else { throw Failure("backup review missing") }
@@ -178,7 +186,7 @@ import SwiftUI
         guard launched.restore,launched.backups.count==3, launched.archive==launched.backups.first?.file,
               launched.backups.last?.format=="旧版 ZIP",launched.backups.last?.timestamp.contains("2025-12-31")==true,
               launched.backups.first(where:{$0.file.path==renamed.path})?.title=="WorkBuddy · 含工作区" else {throw Failure("multi startup: \(launched.backups)")}
-        print("PASS multiple backups sorted on launch, 1.7, renamed 1.92, no ordinary ZIP, hidden file or symlink")
+        print("PASS multiple backups sorted on launch, 1.7, renamed 1.93, no ordinary ZIP, hidden file or symlink")
         model.openLibrary(prefer:first);try waitForList(model)
         guard model.archive?.path==first.path else {throw Failure("reveal saved backup")}
         _ = try draw("restore-dark",.darkAqua)
@@ -196,7 +204,24 @@ import SwiftUI
         model.reloadLibrary();model.reloadLibrary(local,prefer:first);try waitForList(model)
         guard model.archive?.path==first.path,model.backups.count==3 else {throw Failure("stale list")}
         print("PASS folder change, raw APORT, damaged named backup, stale scan ignored")
-        model.pass = "fixture-only"; model.advance()
+        model.pass = "fixture-only";model.advance();try waitForJob()
+        let library=model.flow
+        guard model.merging,model.pass.isEmpty,model.step==0,model.plan==nil,library.page==1,library.selected.isEmpty,let chat=library.rows.first(where:{$0.category=="会话"}),library.shelf.caption(chat).contains("湖边"),chat.same else {throw Failure("single-click shelf, identical session")}
+        print("PASS default action browses authenticated content without a replacement plan, including identical sessions")
+        _=try draw("shelf",.aqua)
+        try panel(ReaderPanel(m:model,flow:library,row:chat),"chat",NSSize(width:716,height:532))
+        try panel(AccessChecklist(m:model),"access",NSSize(width:605,height:464))
+        library.find("芦苇湾")
+        let until=Date(timeIntervalSinceNow:5);while library.searching && Date()<until {RunLoop.main.run(until:Date(timeIntervalSinceNow:0.03))}
+        guard library.visible.map(\.id)==[chat.id] else {throw Failure("body search")}
+        _=try draw("body-search",.darkAqua)
+        library.find("");library.category="插件";guard library.visible.count==3,let plug=library.visible.first else {throw Failure("plugin catalog")}
+        _=try draw("plugins",.darkAqua);try panel(ReaderPanel(m:model,flow:library,row:plug),"plugin",NSSize(width:716,height:532))
+        let temporary=library.lab!.dir
+        library.reset();model.merging=false
+        guard try info(temporary)==nil,library.shelf.cards.isEmpty,library.sources.isEmpty else {throw Failure("close did not clear shelf")}
+        print("PASS background chat body query, per-plugin inspection and private workspace teardown")
+        model.pass = "fixture-only"; model.advancedReplacement()
         let deadline = Date(timeIntervalSinceNow:12)
         while model.job != nil && Date() < deadline { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.05)) }
         guard model.step == 1 && !model.ready && model.comparison.map(\.status) == [.changed,.build,.unknown,.same] else { throw Failure("version preview missing: "+model.message) }
@@ -230,7 +255,7 @@ import SwiftUI
         guard model.health?.repair?.count==1,model.repairReceipt==nil,model.environmentPage==2 else {throw Failure("recheck mutated patch")}
         print("PASS version drift, one previewable repair, recheck without applying or running a client")
         model.reset(); model.restore = false; model.step = 3
-        model.inventory=reference;model.resultURL = sample; model.result = "环境迁移已通过完整性校验\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\n请携带 AgentPort 1.92 和所需 ZIP，密码分开保管。授权与系统工具需单独核对。\n\n"+sample.lastPathComponent
+        model.inventory=reference;model.resultURL = sample; model.result = "备份已通过回读校验\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\n请携带 AgentPort 1.93 和所需 ZIP，密码分开保管。授权与系统工具需单独核对。\n\n"+sample.lastPathComponent
         _ = try draw("complete-dark",.darkAqua)
         model.back()
         guard model.step == 0 && model.pass.isEmpty && model.resultURL == nil else { throw Failure("incomplete reset") }
@@ -262,7 +287,8 @@ import SwiftUI
             try put(user,".dsh/storages/schedule.json",JSONSerialization.data(withJSONObject:o))
             try put(user,"Documents/Codex/项目计划.md",Data(tag.utf8))
             try put(user,".codex/config.toml",Data(tag.utf8))
-            try put(user,".codex/sessions/项目讨论.jsonl",Data(tag.utf8))
+            let response:Obj=["type":"response_item","payload":["type":"message","role":"user","content":[["type":"input_text","text":"第三季度发布计划 · "+tag]]] as Obj]
+            try put(user,".codex/sessions/项目讨论.jsonl",JSONSerialization.data(withJSONObject:response))
             try put(user,".workbuddy/items.db",Data(tag.utf8))
             let (url,_) = try makeDelivery(discover(user),home:user,parent:root,app:bundle,password:pass,progress:{_ in})
             model.reloadLibrary(root);try waitForList(model)
@@ -291,7 +317,7 @@ import SwiftUI
         flow.back();guard flow.page == 2 && flow.outstanding == 0 else { throw Failure("lost decisions") }
         flow.reset();model.merging=false
         print("PASS two passwords, smart selection, search, required conflict decisions, preview, approval and back navigation")
-        print("PASS 30 offscreen views; no system appearance changes")
+        print("PASS offscreen views; no system appearance changes")
         let bitmap=CGContext(data:nil,width:472,height:210,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
         let bounds=CGRect(x:0,y:0,width:472,height:210)
         bitmap.translateBy(x:0,y:210);bitmap.scaleBy(x:1,y:-1)

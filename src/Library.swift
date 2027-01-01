@@ -27,7 +27,7 @@ struct BackupItem: Identifiable, Equatable {
         let fmt=DateFormatter();fmt.locale=Locale(identifier:"en_US_POSIX");fmt.dateFormat="yyyy-MM-dd_HH-mm-ss";fmt.isLenient=false
         let display=DateFormatter();display.locale=fmt.locale;display.dateFormat="yyyy-MM-dd  HH:mm:ss"
         let tag="AgentPort_备份_"
-        let known=Set(products.map { $0.id=="dsh" ? "DSH":$0.name.replacingOccurrences(of:" ",with:"") } + ["含工作区","附加目录","轻量备份","环境迁移"])
+        let known=Set(products.map { $0.id=="dsh" ? "DSH":$0.name.replacingOccurrences(of:" ",with:"") } + ["含工作区","附加目录","轻量备份","环境迁移","自定义"])
         var list=[BackupItem]()
         for file in files {
             let ext=file.pathExtension.lowercased(), zip=ext=="zip"

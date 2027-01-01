@@ -8,7 +8,7 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
-let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.92"
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.93"
 
 struct AgentPortLogo: View {
     @Environment(\.colorScheme) private var scheme
@@ -108,7 +108,9 @@ final class Model: ObservableObject {
     @Published var inaccessible = [String]()
     @Published var audit = [String]()
     @Published var showAudit = false
-    @Published var preferredFlavor:BackupFlavor = .environment
+    @Published var scope = BackupScope()
+    @Published var showAccess = false
+    @Published var accessDone = Set<String>()
     @Published var inventory:DSHInventory?
     @Published var showEnvironment = false
     @Published var environmentPage = 0
@@ -117,8 +119,9 @@ final class Model: ObservableObject {
     @Published var health:HealthReport?
     @Published var restored:Overview?
     @Published var repairReceipt:URL?
+    var currentScope:BackupScope { scope.limited(to:picked) }
     var supportsEnvironment:Bool { picked.contains { $0.id==".dsh" } }
-    var flavor:BackupFlavor { preferredFlavor == .environment && !supportsEnvironment ? .full : preferredFlavor }
+    var flavor:BackupFlavor { supportsEnvironment ? .environment : .full }
     func showReport(_ page:Int=0) {environmentPage=page;showEnvironment=true}
     var motionPhase:Double? {
         #if UI_TEST
@@ -147,7 +150,11 @@ final class Model: ObservableObject {
         launchScan=false
         switch (restore,step) {
         case (_,3): if let resultURL { if restore { NSWorkspace.shared.open(resultURL) } else { NSWorkspace.shared.activateFileViewerSelecting([resultURL]) } }
-        case (true,0), (_,2): start()
+        case (true,0):
+            guard let archive else {return}
+            let secret=pass
+            useForMerge(archive);flow.password=secret;flow.add(self,browse:true)
+        case (_,2): start()
         case (false,1):
             do {
                 try validateDestination(picked,parent:parent,app:bundle)
@@ -282,6 +289,10 @@ final class Model: ObservableObject {
             }
         }
     }
+    func advancedReplacement() {
+        guard restore,step==0,ready,!merging else { return }
+        launchScan=false;start()
+    }
     private func start() {
         let password = pass
         if restore, let file = archive {
@@ -296,10 +307,10 @@ final class Model: ObservableObject {
                     self.policy=protection;self.consent=false;self.inventory=report.overview.inventory }
             }
         } else {
-            let sources = picked, folder = parent, mode=flavor, snapshot=inventory
+            let sources = picked, folder = parent, mode=flavor, snapshot=inventory, filter=scope
             do { try warning(sources.map(\.id)) } catch { message = error.localizedDescription; return }
             perform("正在准备备份") { [self] j in
-                let (kit, report) = try makeDelivery(sources,home:home,parent:folder,app:bundle,password:password,flavor:mode,reviewedInventory:snapshot,beforePublish:{
+                let (kit, report) = try makeDelivery(sources,home:home,parent:folder,app:bundle,password:password,flavor:mode,reviewedInventory:snapshot,scope:filter,beforePublish:{
                     try DispatchQueue.main.sync {
                         if j.cancel.isCancelled { throw Failure("操作已取消。") }
                         try warning(sources.map(\.id))
@@ -309,7 +320,7 @@ final class Model: ObservableObject {
                     self.reset(); self.resultURL = kit; self.step = 3
                     self.reloadLibrary(folder)
                     self.inventory=report.overview.inventory
-                    self.result = "\(mode.name)已通过完整性校验\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\n请携带 AgentPort 1.92 和所需 ZIP，密码分开保管。授权与系统工具需单独核对。\n\n" + kit.path
+                    self.result = "备份已通过回读校验\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\n请携带 AgentPort 1.93 和所需 ZIP，密码分开保管。登录和授权需单独核对。\n\n" + kit.path
                 }
             }
         }
