@@ -1,60 +1,53 @@
-# AgentPort 1.95b · 离线备份资料库
+<p align="center"><img src="AgentPort-Art/AgentPort-Icon.png" alt="AgentPort" width="100"></p>
 
-1.95b：修正 ExFAT 空文件首次写入后 inode 变化导致的 D06 误报。写入后同步，以描述符固定对象，关闭写入句柄并从目标目录重新打开，逐字节比对并校验 SHA-256。取消和失败时只清理对应路径仍指向本次所开文件的副本。不修改归档格式。运行 `bash tests/exfat.sh` 在临时磁盘映像中测试；该脚本不会对物理移动盘执行写入。
+# AgentPort · Mac 上的 Agent 离线备份与迁移
 
-1.95：进度条为独立固定轨道，文字和绘制分别刷新，不在 Model 发布每条进度。计时采用文件数和字节数拟合、预计完成时刻中值、限速修正和显示迟滞；试还原清理按已删除文件计数。外接卷先在本机生成并试还原 ZIP，以目录描述符无覆盖写入和回读，失败时提示本机副本位置。支持独占重命名时使用隐藏部分文件；不支持时以独占新建写入最终名字，异常断开可能留下不完整 ZIP。关闭浏览使用串行队列，正常退出等待清理结束。外接卷测试只在 TEST_FIXTURES 临时目录进行故障注入。
+**1.95b** · macOS 13+ · Apple 芯片与 Intel 通用 · SwiftUI · 无需服务器
 
-1.94：Delivery.swift 在发布前从已封装 ZIP 完整试还原到独立临时目录；浏览、试还原、覆盖还原分别使用独占短名 .ap-m-、.ap-t-、.ap-r-。Archive.swift 分开报告首帧和后续帧错误。Shelf.browse 在本机比对失败时自动尝试只读索引，并在只读计划中禁止写回。WorkBuddy.swift 处理备份内的 projects/<项目>/<ID>.jsonl；可选标题只读取备份中的普通 SQLite 快照，不操作客户端数据库。源码目录不要放入真实备份或账号数据。
+把旧 Mac 上的 Agent 本地资料打成加密备份，在新 Mac 上挑选需要的内容。也可以只找回上周的一段会话或某个文件，不必把整台机器还原到过去。
 
-使用说明见随包文档。Inventory.swift 只在后台读取白名单元数据；桌面清单限 1 MiB / 512 个直接依赖，任务 JSON 限 8 MiB，目录遍历限 25 万条、48 层。Engine.swift 在环境模式写入前后复查，Overview.inventory 只随认证密文保存。LocalGuard.swift 只核对授权标记元数据并绑定用户确认，拒绝向新环境注入本机凭证；PathRepair.swift 在另行确认后以 RENAME_SWAP 交换简单补丁和原件。EnvironmentUI.swift 提供只读预检、原机和本机对照、重新核对、授权说明和修复预览。所有测试仅用合成数据。
+**下载**：在本仓库的 **Releases → v1.95b → Assets** 选择 `AgentPort-1.95b-Mac.zip`。请勿把 GitHub 自动生成的 Source code 当成应用。运行包为本地临时签名，未获 Apple 公证；请核对来源与[文件指纹](docs/CHECKSUMS.md)，不要关闭系统保护。
 
-版本按 1.91、1.92、1.93 顺延。主窗口使用独立品牌侧栏，按真实系统按钮边界避让。MigrationArt.swift 的 Reel 将五个场景按轮洗牌，每段 4 秒，边界淡化 0.3 秒。应用和视频共用绘制函数。MotionView.swift 使用原生屏幕同步信号，目标刷新率 60 Hz 或更高；实际帧率取决于显示器、系统和负载。离屏绘制耗时与视频解码检查不代表前台持续帧率。
+[图文指南](docs/GUIDE.md) · [更新日志](CHANGELOG.md) · [1.95b 发布说明](docs/releases/v1.95b.md) · [构建与测试](docs/DEVELOPMENT.md) · [安全与隐私](SECURITY.md)
 
-macOS 13+ 原生 SwiftUI 工具，静态链接随附的 BSD 许可 Zstandard 解码子集，无需另装依赖和网络服务。最终用户只需解压发布包。操作方法及限制见随包《使用说明》。
+![创建备份：在一处勾选多款本机工具](docs/images/light.png)
 
-1.8 在 Chrome.swift 中测量 AppKit 标准按钮的边界，仅在窗口左上角和合并面板避让。Library.swift 只在指定目录逐个读取候选者的文件属性及至多 1100 字节的前缀，绝不根据未校验的摘要决定还原内容。LibraryUI.swift 负责挑选备份及合并来源。Delivery.swift 实现与应用分离的纯数据 ZIP，使用目录身份判断是否另存应用，逐文件验证相同副本后复用。Portable.swift 保持对 1.7 ZIP 的读取兼容，外层为限制性 STORE ZIP/ZIP64；内部为压缩加密 APORT。读取时重建中央目录和校验全包 CRC，向 0700 暂存目录只写一个固定名称的文件。外层 CRC 不证明来源可信，内层仍由 AES-GCM 认证。
+## 三步换机
 
-## 本地构建和回归测试
+1. **创建备份**：用 `⌘Q` 退出要备份的客户端并停止后台任务，核对应用和工作区，设置密码。程序从最终 ZIP 试还原后再报告完成。
+2. **带走备份**：将一份 `AgentPort.app` 和所需的数据 ZIP 放在同一文件夹。密码另外保存；数据 ZIP 无需手动解压。
+3. **在新机查看**：在「我的备份」选中 ZIP，输入密码，先「只校验」，再「解锁并浏览」。可以直接导出，也可按项还原，多份备份之间的冲突由你决定。
 
-在装有 Apple Command Line Tools、Swift 及 macOS SDK 的 Mac 上，在源码目录执行：
+> **已有资料优先按项还原。**「高级选项」中的完全替换会按目录覆盖，不是合并。请先独立备份目标机。原机、原始 ZIP 和还原前副本应保留到新机验收完成。
+
+## 哪些资料能带走？
+
+| 客户端 | 可识别的本地内容与限制 |
+| --- | --- |
+| DeepSeek Harness | 本地目录和默认工作区、可识别会话、JSON v3 定时任务、附件和桌面依赖清单。插件支持提取与重装说明，不自动安装。 |
+| WorkBuddy | 配置和工作区；项目 JSONL 会话可检索和导出可读副本，不把拆出的聊天写回专有数据库。 |
+| Codex、Claude Code | 本地数据和可识别的会话日志；Codex 可选默认工作区。 |
+| 豆包工作、豆包、Cursor、Gemini CLI | 以实际检测到的本地位置为准。部分简单 JSON 偏好可分项处理，未知格式和共享数据库可能只能另存。 |
+
+仅处理已选择且可访问的本地数据，不包含客户端安装包、纯云端内容、系统钥匙串或所有第三方依赖。部分项目需手动添加目录。登录与授权需要另行核对；校验成功并不等于插件可运行或客户端会自动识别所有记录。
+
+## 离线与存储
+
+- 备份使用分块压缩和 AES-256-GCM 认证加密，支持读取旧版 `.aport` 与 AgentPort ZIP。普通配置和会话仍可能含秘密，**不要上传个人备份**。密码无法重置。
+- 跨卷写入先在本机生成并试还原，再同步、重新打开并回读目标文件。1.95b 修复了 exFAT 首次写入导致的 D06 误报，无需转换旧包。
+- 解锁暂存、导出和回滚原件未加密。正常关闭资料库会后台清理暂存。详见[使用说明](使用说明.txt)。
+
+## 从源码构建
+
+在装好 Apple Command Line Tools、Swift 与 macOS SDK 的 Mac 上，从仓库根目录运行：
 
 ```bash
 bash build.sh
 bash tests/run.sh
-bash tests/merge.sh
-bash tests/portable.sh
-bash tests/inventory.sh
-bash tests/guard.sh
-bash tests/repair.sh
-for suite in scope transcript extract plugin shelf; do bash tests/$suite.sh; done
-bash tests/views.sh
-bash tests/movie.sh
-bash tests/timing.sh
-bash tests/buddy.sh
-bash tests/stress.sh
-# 可选：提供旧版源码目录，分别生成旧版样本再由 1.95 还原
-bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2 ../AgentPort-1.3 ../AgentPort-1.5 ../AgentPort-1.6 ../AgentPort-1.7 ../AgentPort-1.8 ../AgentPort-1.9 ../AgentPort-1.91 ../AgentPort-1.92 ../AgentPort-1.93 ../AgentPort-1.94
-# 需同级 1.92、1.93 源码和至少 25 GB 临时空间
-bash tests/volume.sh
 ```
 
-构建生成双架构应用、临时签名和发布 ZIP。测试需 macOS 自带的 sandbox-exec，测试进程禁止网络、真实主目录数据读取和临时测试目录外的文件写入。测试会刻意尝试读取和追加项目中专门创建的边界探针，两次 Operation not permitted 属于预期。回归测试在临时目录内建立模拟主目录，以发布 ZIP 解压后的应用为复制样本，验证压缩、损坏检测、目录冲突、密码错误、切换故障回滚、链接、取消清理、进度单调性与签名。界面测试使用离屏 SwiftUI 组件，按窗口外观验证浅色和深色变化，不修改系统外观，渲染结果位于 build/previews。UI_TEST 只用于测试，发布版本不包含模拟主目录入口。
+输出为 `release/AgentPort.app` 和 `AgentPort-Mac.zip`。详细测试、历史版本兼容验证与格式见[开发文档](docs/DEVELOPMENT.md)。历史标签按实际交付快照导入，Git 导入时间不是原始发布时间。
 
-进度按阶段估算。本机备份为扫描 6%、打包 49%、ZIP 写入及回读各 5%、试还原 27%、清理 6%、收尾 2%。跨卷时先缩放到 80%，其余用于目标写入和校验。打包、展开分别对每个文件附加 32、128 KiB 的元数据成本权重；Timing.swift 独立对当前作业拟合文件和字节速率，不持久化任何路径或计时。单包预览和还原 ZIP 前 20% 用于读取外层；解压最多到 96%，切换完成才到 100%。两次扫描比较文件属性，不是文件系统快照，要求停止所有写入。
+## 权利与第三方组件
 
-## 格式和维护
-
-- Shelf.swift 在认证后生成内存索引和关联图，缓存 48 MiB 正文，溢出项搜索时重读。Transcript.swift 使用 vendor/zstd 原生离线解码。ShelfUI.swift、Reader.swift 接入资料库。PluginShelf.swift 只生成离线留档；Extract.swift 将用户指定内容单独导出。Merge.swift 的 PreferenceSlice 只修补白名单偏好字段。限制和撤销步骤详见使用说明。
-
-- `src/Merge.swift` 和 `src/MergeUI.swift`：独立的离线合并分支。按项还原默认入口。读取包到私有暂存，按同路径内容、任务 ID 或 DSH 会话 ID 比对。默认不选中、不预设冲突决策。先创建结果与原件映射，提交时复核目标并禁止覆盖式重命名，失败尝试逆序回滚。异常终止不能保证事务性。依赖用户退出所有客户端及后台任务，不能用于并发编辑的文件系统。只合并可信归档，导入的工作区、配置与任务可能含有可执行指令。
-- 适配依据：本机 DSH 0.4.0-rc.2 的 @deepseek-ai/dsh-schedule README 第 79–141 行、dsh-session-persistence-jsonl README 第 57–79 行及 dsh-base/cordis.patch.yml 第 154–168 行。仅支持默认 JSON schedule v3 表，按任务级处理，并非完整调度器校验器；SQLite 和不识别的表只另存。会话按目录处理，不会合并日志事件或修改内部标识。测试只使用合成数据，未触碰用户配置。
-
-- `src/Workflow.swift`：四步窗口；`src/Versions.swift`：客户端元数据读取和风险比较。Overview.clients 可选，nil 表示旧包，空字典表示未读到版本。主版本或构建号不匹配、CLI 类型不同、无法核对均需确认；提交前再次对比。TEST_FIXTURES 与 UI_TEST 只使用临时目录内的模拟安装位置。
-
-- `src/App.swift`：图形界面、应用运行检查、任务队列。`src/Engine.swift`：目录清单、排除项、文件树流。内置目标路径同时作为归档 ID；如需兼容旧包，请勿直接删除已有 ID。
-- `src/Transfer.swift`：备份后回读、复制同行应用；还原先解压至新暂存区，再在同卷逐目录切换，出错逆序回滚。并非支持断电恢复的原子多目录事务。
-- `src/Archive.swift`：1.93 写入固定头 `APORT003`，同时读取 `APORT002` 和 `APORT001`。阻止旧版本忽略轻量包限制及授权保护。头后跟 32 字节随机盐。PBKDF2-HMAC-SHA256 600000 轮；密码先 NFC 再 UTF-8。明文流每 1 MiB 一帧，LZFSE 仅在压缩有效时使用。每帧前缀为明文长度及密文长度（各 UInt32 大端），随后是 AES-GCM 密文及 16 字节认证标签；AAD 为固定头、盐及帧前缀，nonce 为 4 个零字节加 UInt64 大端帧序号。必须以通过认证的空帧结束。归档内含长度前缀 JSON 元数据、递归条目、文件内容和汇总。没有密码恢复服务。
-
-## 数据位置依据
-
-DSH 0.4.0-rc.2 桌面配置根目录来自本机运行环境，WorkBuddy 和 Codex 来自本机目录探测。豆包工作在开发设备上未发现，内置路径参考 [DoubaoWork 的 Mac 数据位置](https://mole.fit/zh/tested-apps/doubao-work) 与 [豆包桌面版工作模式路径](https://github.com/iAmCorey/Wake/issues/86)，请在实际设备上核对。不同版本、安装渠道和迁移过的目录可能不同。
+项目自有代码和品牌素材尚未另行授予开源许可。仓库中所含 Zstandard 解码子集按其 [BSD 许可](vendor/zstd/LICENSE) 提供，见[来源声明](vendor/zstd/NOTICE.md)。各客户端的名称和图标属于相应权利人；本项目为独立工具，不代表官方合作或背书。界面示例使用模拟数据。

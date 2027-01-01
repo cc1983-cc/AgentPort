@@ -1,0 +1,27 @@
+# Local build products, not release assets
+/build/
+/release/
+*.app/
+*.zip
+*.dmg
+*.sparseimage
+*.sparsebundle/
+*.log
+.DS_Store
+# Never add personal backup material
+*.aport
+*.jsonl
+*.sqlite*
+*.db
+.ap-*/
+.AgentPort-*/
+.env*
+*.pem
+*.key
+.dsh/
+.workbuddy/
+.codex/
+.claude/
+AgentPort 导入*/
+AgentPort 合并结果*/
+AgentPort 还原前副本*/
