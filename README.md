@@ -1,4 +1,6 @@
-# AgentPort 1.94 · 离线备份资料库
+# AgentPort 1.95 · 离线备份资料库
+
+1.95：进度条为独立固定轨道，文字和绘制分别刷新，不在 Model 发布每条进度。计时采用文件数和字节数拟合、预计完成时刻中值、限速修正和显示迟滞；试还原清理按已删除文件计数。外接卷先在本机生成并试还原 ZIP，以目录描述符无覆盖写入和回读，失败时提示本机副本位置。支持独占重命名时使用隐藏部分文件；不支持时以独占新建写入最终名字，异常断开可能留下不完整 ZIP。关闭浏览使用串行队列，正常退出等待清理结束。外接卷测试只在 TEST_FIXTURES 临时目录进行故障注入。
 
 1.94：Delivery.swift 在发布前从已封装 ZIP 完整试还原到独立临时目录；浏览、试还原、覆盖还原分别使用独占短名 .ap-m-、.ap-t-、.ap-r-。Archive.swift 分开报告首帧和后续帧错误。Shelf.browse 在本机比对失败时自动尝试只读索引，并在只读计划中禁止写回。WorkBuddy.swift 处理备份内的 projects/<项目>/<ID>.jsonl；可选标题只读取备份中的普通 SQLite 快照，不操作客户端数据库。源码目录不要放入真实备份或账号数据。
 
@@ -27,15 +29,16 @@ bash tests/views.sh
 bash tests/movie.sh
 bash tests/timing.sh
 bash tests/buddy.sh
-# 可选：提供旧版源码目录，分别生成旧版样本再由 1.94 还原
-bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2 ../AgentPort-1.3 ../AgentPort-1.5 ../AgentPort-1.6 ../AgentPort-1.7 ../AgentPort-1.8 ../AgentPort-1.9 ../AgentPort-1.91 ../AgentPort-1.92 ../AgentPort-1.93
+bash tests/stress.sh
+# 可选：提供旧版源码目录，分别生成旧版样本再由 1.95 还原
+bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2 ../AgentPort-1.3 ../AgentPort-1.5 ../AgentPort-1.6 ../AgentPort-1.7 ../AgentPort-1.8 ../AgentPort-1.9 ../AgentPort-1.91 ../AgentPort-1.92 ../AgentPort-1.93 ../AgentPort-1.94
 # 需同级 1.92、1.93 源码和至少 25 GB 临时空间
 bash tests/volume.sh
 ```
 
 构建生成双架构应用、临时签名和发布 ZIP。测试需 macOS 自带的 sandbox-exec，测试进程禁止网络、真实主目录数据读取和临时测试目录外的文件写入。测试会刻意尝试读取和追加项目中专门创建的边界探针，两次 Operation not permitted 属于预期。回归测试在临时目录内建立模拟主目录，以发布 ZIP 解压后的应用为复制样本，验证压缩、损坏检测、目录冲突、密码错误、切换故障回滚、链接、取消清理、进度单调性与签名。界面测试使用离屏 SwiftUI 组件，按窗口外观验证浅色和深色变化，不修改系统外观，渲染结果位于 build/previews。UI_TEST 只用于测试，发布版本不包含模拟主目录入口。
 
-进度按阶段估算。备份为扫描 6%、打包 49%、ZIP 写入及回读各 5%、试还原 33%、收尾 2%。打包、展开分别对每个文件附加 32、128 KiB 的元数据成本权重；Timing.swift 独立对当前作业拟合文件和字节速率，不持久化任何路径或计时。单包预览和还原 ZIP 前 20% 用于读取外层；解压最多到 96%，切换完成才到 100%。两次扫描比较文件属性，不是文件系统快照，要求停止所有写入。
+进度按阶段估算。本机备份为扫描 6%、打包 49%、ZIP 写入及回读各 5%、试还原 27%、清理 6%、收尾 2%。跨卷时先缩放到 80%，其余用于目标写入和校验。打包、展开分别对每个文件附加 32、128 KiB 的元数据成本权重；Timing.swift 独立对当前作业拟合文件和字节速率，不持久化任何路径或计时。单包预览和还原 ZIP 前 20% 用于读取外层；解压最多到 96%，切换完成才到 100%。两次扫描比较文件属性，不是文件系统快照，要求停止所有写入。
 
 ## 格式和维护
 

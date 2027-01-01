@@ -21,5 +21,5 @@ profile="$PWD/tests/isolated.sb"
   cd "$root"
   env -i PATH=/usr/bin:/bin HOME="$root/home" TMPDIR="$root/tmp" CFFIXED_USER_HOME="$root/home" \
   /usr/bin/sandbox-exec -D REAL_HOME="$HOME" -D TEST_ROOT="$root" -f "$profile" "$root/Views" "$root" "$root/kit/AgentPort.app"
-)
+) || { cp "$root"/*.png build/previews/; exit 1; }
 cp "$root"/*.png build/previews/

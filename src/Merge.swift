@@ -166,6 +166,34 @@ private func taskVersion(_ source:Int,_ url:URL,_ item:Object,_ id:String) throw
     let detail = [kinds[rec["kind"] as? String ?? ""] ?? "任务",when,state].joined(separator:" · ")
     return MergeVariant(source:source,file:url,digest:hashText(data),bytes:Int64(data.count),detail:detail,task:item)
 }
+// Enqueue only on the main thread. Serial ordering ensures that retiring an
+// individual source never races deletion of its enclosing library directory.
+enum DeferredCleanup {
+    private static let queue=DispatchQueue(label:"local.agentport.retire",qos:.utility)
+    private static var active=0
+    private static var waiters=[()->Void]()
+    static var pending:Bool {active>0}
+    static var onFailure:((String)->Void)?
+    static func whenIdle(_ done:@escaping ()->Void) {if pending {waiters.append(done)} else {done()}}
+    static func enqueue(_ path:URL?,retaining state:Any?=nil) {
+        precondition(Thread.isMainThread)
+        active+=1
+        queue.async {
+            let problem:String?=autoreleasepool {
+                withExtendedLifetime(state) {
+                    guard let path else {return nil}
+                    do {try fm.removeItem(at:path);return nil}
+                    catch {return "未能清除解密暂存，请手动检查：\n"+path.path+"\n"+error.localizedDescription}
+                }
+            }
+            DispatchQueue.main.async {
+                if let problem {onFailure?(problem)}
+                active-=1
+                if active==0 {let ready=waiters;waiters=[];for done in ready {done()}}
+            }
+        }
+    }
+}
 final class MergeLab {
     let home:URL, dir:URL
     private(set) var sources:[MergeSource] = []
@@ -176,6 +204,11 @@ final class MergeLab {
         try mkdirPrivate(dir)
     }
     func close() { if !closed { closed = true; try? fm.removeItem(at:dir) } }
+    func retire(retaining state:Any?=nil) {
+        guard !closed else {return};closed=true
+        DeferredCleanup.enqueue(dir,retaining:state)
+    }
+    func retireSource(_ i:Int) {DeferredCleanup.enqueue(sources.remove(at:i).dir)}
     deinit { close() }
     func remove(_ i:Int) { let old = sources.remove(at:i); try? fm.removeItem(at:old.dir) }
     func add(file:URL,password:String,progress:ProgressSink) throws {

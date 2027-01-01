@@ -61,8 +61,8 @@ import SwiftUI
         let app = NSApplication.shared
         app.applicationIconImage = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort.icns"))
         guard app.applicationIconImage?.isValid == true, AgentPortLogo.light?.isValid == true, AgentPortLogo.dark?.isValid == true,
-              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.94" else { throw Failure("missing icon, wordmark or version") }
-        print("PASS release 1.94 icon and both wordmarks decode")
+              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.95" else { throw Failure("missing icon, wordmark or version") }
+        print("PASS release 1.95 icon and both wordmarks decode")
         let model = Model()
         func waitForList(_ m:Model) throws {
             let until=Date(timeIntervalSinceNow:5)
@@ -176,6 +176,35 @@ import SwiftUI
         guard model.update?.percent == 31, model.status == "加密打包",job.clock.display(at:ProcessInfo.processInfo.systemUptime).eta.contains("预计剩余") else { throw Failure("progress update was not delivered") }
         print("PASS progress view received actual job callback")
         _ = try draw("progress-light",.aqua)
+        // Verify actual track pixels in the real host, not just a constant in a modifier.
+        func railOrigin(_ name:String) throws -> NSPoint {
+            guard let img=NSBitmapImageRep(data:try Data(contentsOf:root.child(name+".png"))) else {throw Failure("no rail bitmap")}
+            let scale=CGFloat(img.pixelsWide)/rect.width
+            let center=img.pixelsHigh/2
+            for y in (center-Int(24*scale))...(center+Int(24*scale)) {
+                var start:Int?,count=0
+                for x in Int(235*scale)..<Int(405*scale) {
+                    if let c=img.colorAt(x:x,y:y)?.usingColorSpace(.sRGB),c.greenComponent-c.redComponent>0.21,c.blueComponent-c.redComponent>0.17,c.greenComponent>0.55 {
+                        if start==nil {start=x};count+=1
+                        if count>Int(40*scale) {return NSPoint(x:start!,y:y)}
+                    } else {count=0;start=nil}
+                }
+            }
+            throw Failure("teal rail not visible: \(name) \(img.colorAt(x:Int(280*scale),y:Int(308*scale))?.description ?? "unknown")")
+        }
+        let rail=try railOrigin("progress-light")
+        var invalidations=0
+        let watcher=model.objectWillChange.sink {invalidations+=1}
+        let feed=job.sink(model)
+        for i in 0..<120000 {try feed(TransferUpdate(.pack,"批次",Stats(files:i),total,0.32))}
+        try feed(TransferUpdate(.verify,String(repeating:"超长文件名与路径",count:20),Stats(files:1280040,bytes:13_794_534_955),Stats(files:5300040,bytes:271_045_556_323),0.65))
+        _=try draw("progress-long",.aqua)
+        guard job.event?.phase == .verify,invalidations==0 else {throw Failure("job invalidated root during burst: \(invalidations)")}
+        watcher.cancel()
+        print("PASS 120000 file notifications plus a phase change: zero root invalidations")
+        let after=try railOrigin("progress-long")
+        guard rail==after else {throw Failure("rail moved \(rail) -> \(after)")}
+        print("PASS pixel-level rail origin unchanged across phase, large counts, long labels and estimate change",rail,after)
         model.job = nil; model.openLibrary(); try waitForList(model)
         _=try draw("library-empty",.aqua)
         let local=bundle.deletingLastPathComponent()
@@ -196,7 +225,7 @@ import SwiftUI
         guard launched.restore,launched.backups.count==3, launched.archive==launched.backups.first?.file,
               launched.backups.last?.format=="旧版 ZIP",launched.backups.last?.timestamp.contains("2025-12-31")==true,
               launched.backups.first(where:{$0.file.path==renamed.path})?.title=="WorkBuddy · 含工作区" else {throw Failure("multi startup: \(launched.backups)")}
-        print("PASS multiple backups sorted on launch, 1.7, renamed 1.94, no ordinary ZIP, hidden file or symlink")
+        print("PASS multiple backups sorted on launch, 1.7, renamed 1.95, no ordinary ZIP, hidden file or symlink")
         model.openLibrary(prefer:first);try waitForList(model)
         guard model.archive?.path==first.path else {throw Failure("reveal saved backup")}
         _ = try draw("restore-dark",.darkAqua)
@@ -243,6 +272,8 @@ import SwiftUI
         _=try draw("plugins",.darkAqua);try panel(ReaderPanel(m:model,flow:library,row:plug),"plugin",NSSize(width:716,height:532))
         let temporary=library.lab!.dir
         library.reset();model.merging=false
+        let cleanupLimit=Date(timeIntervalSinceNow:8)
+        while try info(temporary) != nil && Date()<cleanupLimit {RunLoop.main.run(until:Date(timeIntervalSinceNow:0.01))}
         guard try info(temporary)==nil,library.shelf.cards.isEmpty,library.sources.isEmpty else {throw Failure("close did not clear shelf")}
         print("PASS background chat body query, per-plugin inspection and private workspace teardown")
         model.pass = "fixture-only"; model.advancedReplacement()
@@ -279,7 +310,7 @@ import SwiftUI
         guard model.health?.repair?.count==1,model.repairReceipt==nil,model.environmentPage==2 else {throw Failure("recheck mutated patch")}
         print("PASS version drift, one previewable repair, recheck without applying or running a client")
         model.reset(); model.restore = false; model.step = 3
-        model.inventory=reference;model.resultURL = sample; model.result = "已从最终 ZIP 试还原并校验通过\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\n请携带 AgentPort 1.94 和所需 ZIP，密码分开保管。授权与系统工具需单独核对。\n\n"+sample.lastPathComponent
+        model.inventory=reference;model.resultURL = sample; model.result = "已从最终 ZIP 试还原并校验通过\n520 个文件 · 34.3 MB · 按规则跳过 3 项\n\n请携带 AgentPort 1.95 和所需 ZIP，密码分开保管。授权与系统工具需单独核对。\n\n"+sample.lastPathComponent
         _ = try draw("complete-dark",.darkAqua)
         model.back()
         guard model.step == 0 && model.pass.isEmpty && model.resultURL == nil else { throw Failure("incomplete reset") }

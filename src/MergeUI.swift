@@ -95,7 +95,10 @@ final class MergeFlow: ObservableObject {
     }
     func decision(_ row:MergeRow) -> MergeChoice { choices[row.id] ?? (row.conflict ? .skip : .both) }
     func reset() {
-        lab?.close(); lab=nil; file=nil; password=""; sources=[]; clearPlan(); page=0; result=nil
+        queryTask?.cancel();queryTask=nil
+        if Delegate.lab === lab {Delegate.lab=nil}
+        lab?.retire(retaining:(plan,shelf,selected,choices,matchIDs))
+        lab=nil;file=nil;password="";sources=[];clearPlan();page=0;result=nil
     }
     func clearPlan() {
         find("");shelf=Shelf();directory="";extra=[];exportURL=nil;healthNotes=[];keepActive=[]
@@ -187,7 +190,6 @@ final class MergeFlow: ObservableObject {
                 }
             }
             let audit=postflight(ids,home:home)
-            self.lab?.close()
             return { self.reset();self.result=receipt;self.healthNotes=notes;self.keepActive=enabled;self.page=4;m.audit=audit;m.detect() }
         }
     }
@@ -204,7 +206,7 @@ struct MergeWizard:View {
                 Image(systemName:"square.stack.3d.up.fill").font(.system(size:20)).foregroundStyle(accent)
                 Text(flow.sources.count>1 ? "我的备份  ·  多来源合并":"我的备份  ·  离线资料库").font(.system(size:20,weight:.semibold))
                 Spacer()
-                Button { flow.reset(); m.merging=false; if m.restore { m.openLibrary() } } label: { Label(page == 4 ? "返回首页" : "关闭资料库",systemImage:"xmark.circle") }.buttonStyle(SmallButton())
+                Button { m.merging=false;flow.reset();if m.restore {m.openLibrary()} } label: { Label(page == 4 ? "返回首页" : "关闭资料库",systemImage:"xmark.circle") }.buttonStyle(SmallButton()).disabled(m.job != nil)
             }
             HStack(spacing:10) {
                 ForEach(0..<5,id:\.self) { i in
@@ -252,7 +254,7 @@ struct MergeWizard:View {
                                     Text(s.report.overview.date.formatted(date:.abbreviated,time:.shortened)+"  ·  "+s.report.stats.text+"  ·  "+s.report.overview.origin).font(.system(size:11)).foregroundStyle(muted).lineLimit(1)
                                 }
                                 Spacer(); Image(systemName:"checkmark.seal.fill").foregroundStyle(success)
-                                Button("移除") { flow.lab?.remove(i); flow.sources=flow.lab?.sources ?? []; flow.clearPlan() }.buttonStyle(.plain).foregroundStyle(muted)
+                                Button("移除") {flow.lab?.retireSource(i); flow.sources=flow.lab?.sources ?? []; flow.clearPlan() }.buttonStyle(.plain).foregroundStyle(muted).disabled(m.job != nil)
                             }.padding(14).enamel(.card,16,2.5)
                         }
                     }.cellPadding()

@@ -8,7 +8,7 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
-let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.94"
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.95"
 
 struct AgentPortLogo: View {
     @Environment(\.colorScheme) private var scheme
@@ -47,21 +47,28 @@ func warning(_ ids: [String]) throws {
     if !active.isEmpty { throw Failure("请先用 ⌘Q 完全退出以下应用，再重试：\n\n" + Set(active).sorted().joined(separator: "、") + "\n\n也请停止相关命令行任务和后台服务。只关闭窗口可能不会退出应用。") }
 }
 
-final class Job {
+// The window observes job identity only. Per-file activity must never invalidate
+// the library, changing layout or re-filtering thousands of rows under a panel.
+final class Job: ObservableObject {
+    @Published private(set) var event:TransferUpdate?
+    @Published var title = ""
     var clock=TransferClock()
     let cancel = Progress(totalUnitCount: 1)
     var last: TimeInterval = 0
     var phase: TransferUpdate.Phase?
+    private var cleaning=false
     func sink(_ model: Model) -> ProgressSink {
         { [self] update in
             if cancel.isCancelled { throw Failure("操作已取消。") }
             let now = ProcessInfo.processInfo.systemUptime
-            if now - last > 0.065 || phase != update.phase || update.label=="试还原 · 清理本机暂存" {
-                last = now; phase = update.phase
+            let isCleanup=update.phase == .verify && update.label=="试还原 · 清理本机暂存"
+            if now - last >= 0.10 || phase != update.phase || cleaning != isCleanup || update.label=="正在写入最后一块数据" {
+                last = now; phase = update.phase;cleaning=isCleanup
                 DispatchQueue.main.async {
                     guard model.job === self else { return }
                     self.clock.observe(update,at:now)
-                    model.status = update.phase.rawValue; model.update = update
+                    if !model.committing && self.title != update.phase.rawValue { self.title = update.phase.rawValue }
+                    self.event = update
                 }
             }
         }
@@ -99,8 +106,8 @@ final class Model: ObservableObject {
     @Published var repeatPass = ""
     @Published var plan: RestorePlan?
     @Published var preview = [String]()
-    @Published var status = ""
-    @Published var update: TransferUpdate?
+    var status:String { get {job?.title ?? ""} set {job?.title=newValue} }
+    var update:TransferUpdate? {job?.event}
     @Published var job: Job?
     @Published var committing = false
     @Published var message = ""
@@ -291,7 +298,7 @@ final class Model: ObservableObject {
         }
     }
     func perform(_ title: String, _ task: @escaping (Job) throws -> (() -> Void)) {
-        let j = Job(); job = j; status = title; update = nil; committing = false
+        let j = Job(); j.title = title; job = j; committing = false
         DispatchQueue.global(qos:.userInitiated).async { [self] in
             let activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiated, .idleSystemSleepDisabled], reason:"AgentPort 迁移")
             defer { ProcessInfo.processInfo.endActivity(activity) }
@@ -324,7 +331,8 @@ final class Model: ObservableObject {
             let sources = picked, folder = parent, mode=flavor, snapshot=inventory, filter=scope
             do { try warning(sources.map(\.id)) } catch { message = error.localizedDescription; return }
             perform("正在准备备份") { [self] j in
-                let (kit, report) = try makeDelivery(sources,home:home,parent:folder,app:bundle,password:password,flavor:mode,reviewedInventory:snapshot,scope:filter,beforePublish:{
+                var notices=[String]()
+                let (kit, report) = try makeDelivery(sources,home:home,parent:folder,app:bundle,password:password,flavor:mode,reviewedInventory:snapshot,scope:filter,notice:{notices.append($0)},beforePublish:{
                     try DispatchQueue.main.sync {
                         if j.cancel.isCancelled { throw Failure("操作已取消。") }
                         try warning(sources.map(\.id))
@@ -332,9 +340,11 @@ final class Model: ObservableObject {
                 },progress:j.sink(self))
                 return {
                     self.reset(); self.resultURL = kit; self.step = 3
-                    self.reloadLibrary(folder)
+                    self.reloadLibrary(kit.deletingLastPathComponent())
                     self.inventory=report.overview.inventory
-                    self.result = "已从最终 ZIP 试还原并校验通过\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\n请携带 AgentPort 1.94 和所需 ZIP，密码分开保管。登录和授权需单独核对。\n\n" + kit.path
+                    let note=notices.isEmpty ? "请携带 AgentPort \(appVersion) 和所需 ZIP，密码分开保管。登录和授权需单独核对。" : notices.joined(separator:"\n")
+                    self.result = "已从最终 ZIP 试还原并校验通过\n\(report.stats.text) · 按规则跳过 \(report.stats.skipped) 项\n\n" + note + "\n\n" + kit.path
+                    if !notices.isEmpty {self.message=note}
                 }
             }
         }
@@ -389,20 +399,21 @@ extension View {
 }
 struct TransferCard: View {
     @ObservedObject var m: Model
-    let job: Job
+    @ObservedObject var job: Job
     private func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file) }
     private var counts: String {
-        guard let u = m.update else { return "正在准备数据" }
+        guard let u = job.event else { return "正在准备数据" }
         if let total = u.total { return total.files>0 ? "\(u.stats.files) / \(total.files) 个文件" : "ZIP 数据流" }
         return "\(u.stats.files) 个文件"
     }
     private var amount: String {
-        guard let u = m.update else { return "" }
+        guard let u = job.event else { return "" }
+        if u.label=="试还原 · 清理本机暂存" {return "仅清理本机试还原副本"}
         if let total = u.total { return "\(size(u.stats.bytes)) / \(size(total.bytes))" }
         return size(u.stats.bytes)
     }
     private var icon: String {
-        switch m.update?.phase {
+        switch job.event?.phase {
         case .scan: return "folder.badge.questionmark"
         case .verify: return "checkmark.shield.fill"
         case .extract, .commit: return "arrow.down.doc.fill"
@@ -411,37 +422,27 @@ struct TransferCard: View {
         }
     }
     var body: some View {
-        TimelineView(.periodic(from:.now,by:1.0/30)) { _ in
-            let state=job.clock.display(at:ProcessInfo.processInfo.systemUptime)
-            content(fraction:state.fraction,eta:state.eta)
-        }
-    }
-    private func content(fraction:Double,eta:String) -> some View {
-        let percent=Int(fraction*100)
-        return VStack(alignment:.leading,spacing:16) {
+        VStack(alignment:.leading,spacing:16) {
             HStack(spacing:12) {
                 Tile(icon:icon,style:.sun,size:46)
                 VStack(alignment:.leading,spacing:4) {
-                    Text(m.status).font(.system(size:17,weight:.semibold))
-                    Text(m.update?.label ?? "请稍候").foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
+                    Text(job.title).font(.system(size:17,weight:.semibold)).minimumScaleFactor(0.75)
+                    Text(job.event?.label ?? "请稍候").font(.system(size:12)).foregroundStyle(muted).truncationMode(.middle)
+                }.lineLimit(1).frame(maxWidth:.infinity,alignment:.leading).help(job.event?.label ?? job.title)
+                TimelineView(.periodic(from:.now,by:0.20)) { _ in
+                    let state=job.clock.display(at:ProcessInfo.processInfo.systemUptime)
+                    VStack(alignment:.trailing,spacing:3) {
+                        Text("\(Int(state.fraction*100))%").font(.system(size:28,weight:.bold,design:.rounded)).foregroundStyle(accent)
+                        Text(state.eta).font(.system(size:12,weight:.medium)).minimumScaleFactor(0.82).foregroundStyle(muted)
+                    }.lineLimit(1).monospacedDigit().frame(width:164,alignment:.trailing)
                 }
-                Spacer()
-                VStack(alignment:.trailing,spacing:3) {
-                    Text("\(percent)%").font(.system(size:28,weight:.bold,design:.rounded)).monospacedDigit().foregroundStyle(accent)
-                    Text(eta).font(.system(size:12,weight:.medium)).monospacedDigit().foregroundStyle(muted)
-                }.fixedSize()
-            }
+            }.frame(height:56)
             VStack(spacing:9) {
-                GeometryReader { g in
-                    ZStack(alignment:.leading) {
-                        Color.clear.enamel(.field,9,0)
-                        if fraction > 0 {
-                            Color.clear.enamel(.teal,8,1.5).frame(width:max(0,(g.size.width-4)*fraction),height:12)
-                                .padding(.leading,2)
-                        }
-                    }
-                }.frame(height:17).accessibilityElement().accessibilityLabel("总进度").accessibilityValue("\(percent)% · \(eta)")
-                HStack { Text(counts); Spacer(); Text(amount) }.monospacedDigit().foregroundStyle(muted).font(.system(size:12))
+                TransferRail(job:job)
+                HStack(spacing:6) {
+                    Text(counts).frame(maxWidth:.infinity,alignment:.leading)
+                    Text(amount).frame(maxWidth:.infinity,alignment:.trailing)
+                }.lineLimit(1).minimumScaleFactor(0.76).frame(height:17).monospacedDigit().foregroundStyle(muted).font(.system(size:12))
             }
             Divider()
             HStack {
@@ -449,7 +450,24 @@ struct TransferCard: View {
                 Spacer()
                 Button(job.cancel.isCancelled ? "正在取消…" : "取消操作") { job.cancel.cancel(); m.committing = true }.buttonStyle(SmallButton()).disabled(m.committing)
             }
-        }.padding(27).frame(width:464).enamel(.panel,26,5).shadow(color:.black.opacity(0.20),radius:20,y:8)
+        }.padding(27).frame(width:504,height:232).enamel(.panel,26,5).shadow(color:.black.opacity(0.20),radius:20,y:8)
+            .transaction{$0.animation=nil}
+    }
+}
+// One stable drawing surface, including at zero. Neither end of the track is
+// measured from its text or from the changing width of a SwiftUI subview.
+struct TransferRail:View {
+    let job:Job
+    var body:some View {
+        TimelineView(.animation(minimumInterval:1.0/60)) { _ in
+            let state=job.clock.display(at:ProcessInfo.processInfo.systemUptime)
+            Canvas { ctx,size in
+                let rect=CGRect(x:2,y:2,width:(size.width-4)*state.fraction,height:12)
+                guard rect.width>0 else {return}
+                let path=Path(roundedRect:rect,cornerRadius:min(6,rect.width/2))
+                ctx.fill(path,with:.linearGradient(Gradient(colors:[Color(red:0.20,green:0.87,blue:0.80),Color(red:0,green:0.65,blue:0.63)]),startPoint:CGPoint(x:0,y:2),endPoint:CGPoint(x:0,y:14)))
+            }.accessibilityElement().accessibilityLabel("总进度").accessibilityValue("\(Int(state.fraction*100))% · \(state.eta)")
+        }.frame(height:17).enamel(.field,9,0)
     }
 }
 final class PortHost:NSHostingView<Root> {
@@ -474,6 +492,9 @@ class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowShouldClose(_ sender:NSWindow) -> Bool { !Self.busy }
     func applicationWillFinishLaunching(_ notification:Notification) { NSWindow.allowsAutomaticWindowTabbing = false }
     func applicationDidFinishLaunching(_ notification:Notification) {
+        DeferredCleanup.onFailure={message in
+            let alert=NSAlert();alert.alertStyle = .warning;alert.messageText="暂存清理未完成";alert.informativeText=message;alert.runModal()
+        }
         let bar=NSMenu()
         func menu(_ name:String) -> NSMenu {
             let item=NSMenuItem();bar.addItem(item);let menu=NSMenu(title:name);item.submenu=menu;return menu
@@ -493,7 +514,12 @@ class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if Self.busy { NSSound.beep(); return .terminateCancel }
-        Self.lab?.close()
+        Self.lab?.retire();Self.lab=nil
+        if DeferredCleanup.pending {
+            window?.orderOut(nil)
+            DeferredCleanup.whenIdle {sender.reply(toApplicationShouldTerminate:true)}
+            return .terminateLater
+        }
         return .terminateNow
     }
     static weak var lab:MergeLab?

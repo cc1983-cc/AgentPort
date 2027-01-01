@@ -150,7 +150,7 @@ struct PortContent: View {
                     Spacer(); Text("更改").foregroundStyle(accent)
                 }.input().contentShape(Rectangle())
             }.buttonStyle(.plain).help(m.parent.path)
-            Text(m.parent.path==bundle.deletingLastPathComponent().path ? "与当前应用放在一起，只生成加密数据 ZIP。" : "ZIP 只含加密数据。将在所选目录放一份 AgentPort，已有相同副本时复用。") .foregroundStyle(muted).font(.system(size:12))
+            Text(m.parent.path==bundle.deletingLastPathComponent().path ? "先在本机打包并试还原，再将加密 ZIP 保存到应用旁。" : "先在本机打包并试还原。另存时尽量附上应用，已有相同副本则复用。") .foregroundStyle(muted).font(.system(size:12))
             Divider().padding(.vertical,5)
             Label("设置备份密码",systemImage:"lock").font(.headline)
             SecureField("至少 8 个字符，建议使用长密码",text:$m.pass).input()
@@ -223,7 +223,7 @@ struct PortContent: View {
                     }
                 }
             }
-            note(m.restore ? "请退出客户端并停止后台任务。整目录替换，不合并；原件未加密。备份中的启用任务可能在启动后运行，请先停用旧机任务。" : "请按 ⌘Q 退出所选应用并停止后台任务。备份后会自动试还原，请预留解压空间。独立凭证需重新授权。")
+            note(m.restore ? "请退出客户端并停止后台任务。整目录替换，不合并；原件未加密。备份中的启用任务可能在启动后运行，请先停用旧机任务。" : "请按 ⌘Q 退出所选应用并停止后台任务。本机需预留打包和解压空间；使用移动硬盘时，请保持连接直到保存完成。")
         }
     }
     private var completed: some View {
@@ -296,6 +296,6 @@ struct PortContent: View {
             if m.job==nil && !m.listing && ((m.restore && m.step==0) || m.showLibrary) { m.reloadLibrary() }
         }
         .sheet(isPresented:$m.showAudit) { AuditView(notes:m.audit,comparison:m.flow.healthNotes) }
-        .alert(m.message.hasPrefix("[L01]") ? "已切换为只读浏览":"操作未完成",isPresented:Binding(get:{ !m.message.isEmpty }, set:{ if !$0 { m.message = "" } })) { Button("知道了") {} } message: { Text(m.message) }
+        .alert(m.message.hasPrefix("[L01]") ? "已切换为只读浏览":(m.step==3 && !m.restore ? "请核对实际保存位置":"操作未完成"),isPresented:Binding(get:{ !m.message.isEmpty }, set:{ if !$0 { m.message = "" } })) { Button("知道了") {} } message: { Text(m.message) }
     }
 }

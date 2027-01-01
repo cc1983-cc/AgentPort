@@ -14,7 +14,7 @@ func validateDestination(_ sources:[Source], parent:URL, app:URL) throws {
     let resolved=parent.resolvingSymlinksInPath()
     guard !resolved.within(app.resolvingSymlinksInPath()), !resolved.pathComponents.contains("AppTranslocation"),
           let st=try info(resolved), st.st_mode & S_IFMT == S_IFDIR, fm.isWritableFile(atPath:resolved.path) else {
-        throw Failure("应用所在位置不可写或为系统临时位置。请把 AgentPort 移到可写的独立文件夹重新打开，或点「更改」选择其他位置。")
+        throw Failure("目标目录不可写或是系统临时位置。无需移动应用，请点「更改」选择可写目录，并核对可移动宗卷访问权限。")
     }
 }
 // Reuse an exact copy, not just an application with the same name/version.
@@ -40,7 +40,7 @@ func companionURL(for app:URL, in parent:URL) throws -> URL {
     let origin = app.deletingLastPathComponent().resolvingSymlinksInPath()
     if let a=try info(origin),let b=try info(parent.resolvingSymlinksInPath()),a.st_dev == b.st_dev,a.st_ino == b.st_ino { return app }
     var vacant:URL?
-    let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.94"
+    let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.95"
     let alternate="AgentPort \(version).app"
     for name in ["AgentPort.app",alternate] {
         let dest=parent.child(name)
@@ -52,42 +52,182 @@ func companionURL(for app:URL, in parent:URL) throws -> URL {
     return vacant
 }
 
-func makeDelivery(_ sources:[Source],home:URL,parent:URL,app:URL,password:String,flavor:BackupFlavor = .full,reviewedInventory:DSHInventory?=nil,scope:BackupScope=BackupScope(),beforePublish:() throws -> Void = {},progress:ProgressSink) throws -> (URL,Report) {
+// Retain the identity of the chosen directory. Never recreate a missing mount
+// point, and never follow a replacement path after an unplug/reconnect.
+private struct OutputVolume {
+    let external:Bool, parent:URL, identity:stat
+    init(_ folder:URL,home:URL) throws {
+        parent=folder.resolvingSymlinksInPath()
+        guard let target=try info(parent),let local=try info(home) else {throw Failure("目标盘已断开。")}
+        identity=target
+        var other=target.st_dev != local.st_dev || parent.path.hasPrefix("/Volumes/")
+        #if TEST_FIXTURES
+        if parent.lastPathComponent.hasPrefix("MockDrive-") {other=true}
+        #endif
+        external=other
+    }
+    func check() throws {
+        guard let st=try info(parent),st.st_dev==identity.st_dev,st.st_ino==identity.st_ino else {throw Failure("[D01] 目标盘已断开或目录已更换。")}
+    }
+    func publish(_ zip:URL,to dest:URL,progress:ProgressSink,confirm:()throws->Void) throws {
+        try check()
+        let dir=open(parent.path,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC)
+        guard dir>=0 else {throw Failure("[D02] 无法访问目标文件夹。")}
+        defer {close(dir)}
+        var st=stat()
+        guard fstat(dir,&st)==0,st.st_dev==identity.st_dev,st.st_ino==identity.st_ino,let size=try info(zip)?.st_size else {throw Failure("[D01] 目标目录已变化。")}
+        if let free=try? fm.attributesOfFileSystem(forPath:parent.path)[.systemFreeSize] as? NSNumber,free.int64Value<size {throw Failure("[D03] 目标盘空间不足，至少需要 \(size) 字节。")}
+        let final=dest.lastPathComponent, tmp=".ap-"+UUID().uuidString+".partial"
+        let total=Stats(bytes:size)
+        func failure(_ code:Int32) -> Failure {
+            Failure(code==EFBIG ? "[D04] 单个文件超过目标盘限制。FAT32 不支持 4 GiB 或更大的文件，请改用 exFAT 或 APFS 盘。":"[D05] 目标盘写入或发布失败："+String(cString:strerror(code)))
+        }
+        // Test the destination's rename support before copying gigabytes. A
+        // driver without this flag should not force two full writes at 99%.
+        func needsDirectCreation() throws ->Bool {
+            #if TEST_FIXTURES
+            if parent.lastPathComponent=="MockDrive-noRename" {return true}
+            #endif
+            let probe=tmp+".probe",moved=probe+"-2"
+            let fd=openat(dir,probe,O_CREAT|O_EXCL|O_NOFOLLOW|O_WRONLY,0o600)
+            guard fd>=0 else {throw failure(errno)}
+            close(fd)
+            if renameatx_np(dir,probe,dir,moved,UInt32(RENAME_EXCL))==0 {
+                guard unlinkat(dir,moved,0)==0 else {throw failure(errno)}
+                return false
+            }
+            let code=errno
+            guard unlinkat(dir,probe,0)==0 else {throw failure(errno)}
+            if code==ENOTSUP || code==EOPNOTSUPP || code==EINVAL || code==ENOSYS {return true}
+            throw failure(code)
+        }
+        // Read back the exact byte stream that passed local trial extraction.
+        // Use exclusive creation even on filesystems without RENAME_EXCL.
+        func transfer(_ name:String,direct:Bool) throws {
+            let fd=openat(dir,name,O_CREAT|O_EXCL|O_NOFOLLOW|O_RDWR|O_CLOEXEC,0o600)
+            guard fd>=0 else {throw failure(errno)}
+            let handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+            var saved=false,created=stat()
+            func matches()->Bool {
+                var item=stat()
+                return fstatat(dir,name,&item,AT_SYMLINK_NOFOLLOW)==0 && item.st_dev==created.st_dev && item.st_ino==created.st_ino
+            }
+            defer {if !saved && matches() {_=unlinkat(dir,name,0)};try? handle.close()}
+            guard fstat(fd,&created)==0 else {throw failure(errno)}
+            let input=try FileHandle(forReadingFrom:zip);defer{try? input.close()}
+            for verify in [false,true] {
+                if verify {try handle.synchronize();try handle.seek(toOffset:0);try input.seek(toOffset:0)}
+                var done:Int64=0
+                repeat {
+                    let ratio=Double(done)/Double(max(1,size))
+                    let fraction=verify ? min(0.99,0.91+0.08*ratio):min(0.91,0.79+0.12*ratio)
+                    try progress(TransferUpdate(verify ? .verify:.copy,verify ? "回读目标盘 ZIP":"写入目标盘 ZIP",Stats(bytes:done),total,fraction))
+                    if done==size {break}
+                    let length=Int(min(size-done,2<<20))
+                    try autoreleasepool {
+                        let mismatch=Failure("[D06] 目标盘副本与本机校验包不同。")
+                        let data=try readExactly(input,length,or:mismatch)
+                        if verify {guard try readExactly(handle,length,or:mismatch)==data else {throw mismatch}}
+                        else {try handle.write(contentsOf:data)}
+                    }
+                    done+=Int64(length)
+                } while true
+            }
+            try check();try confirm()
+            guard matches(),try handle.seekToEnd()==UInt64(size) else {throw Failure("[D06] 目标文件已变化。")}
+            try handle.close()
+            if !direct && renameatx_np(dir,name,dir,final,UInt32(RENAME_EXCL)) != 0 {
+                throw failure(errno)
+            }
+            saved=true
+        }
+        let direct=try needsDirectCreation()
+        try transfer(direct ? final:tmp,direct:direct)
+    }
+}
+
+func makeDelivery(_ sources:[Source],home:URL,parent:URL,app:URL,password:String,flavor:BackupFlavor = .full,reviewedInventory:DSHInventory?=nil,scope:BackupScope=BackupScope(),notice:(String)->Void={_ in},beforePublish:() throws -> Void = {},progress:ProgressSink) throws -> (URL,Report) {
     guard password.count >= 8 else { throw Failure("密码至少需要 8 个字符。") }
     try validateDestination(sources,parent:parent,app:app)
-    let companion=try companionURL(for:app,in:parent)
-    let scratch=parent.child(".AgentPort-kit-"+UUID().uuidString)
+    let volume=try OutputVolume(parent,home:home)
+    let scale=volume.external ? 0.80:1.0
+    if volume.external {try progress(TransferUpdate(.scan,"本机暂存 · 目标盘",Stats(),nil,0))}
+    let appFolder=app.deletingLastPathComponent().resolvingSymlinksInPath()
+    let travelling=appFolder.path.hasPrefix("/Volumes/") || (try? info(appFolder))?.st_dev != volume.identity.st_dev
+    let companion=volume.external || travelling ? nil:try companionURL(for:app,in:parent)
+    let scratch=home.child(".AgentPort-kit-"+UUID().uuidString)
     try mkdirPrivate(scratch)
-    defer { try? fm.removeItem(at:scratch) }
+    var retain=false
+    defer { if !retain {try? fm.removeItem(at:scratch)} }
     let payload=scratch.child("payload")
     try mkdirPrivate(payload)
     let file=scratch.child("raw.aport")
     func packing(_ u:TransferUpdate) throws {
         let p=u.phase == .scan ? 1.20*u.fraction : 0.06 + (u.fraction-0.05)*0.70
-        try progress(TransferUpdate(u.phase,u.label,u.stats,u.total,min(0.55,p)))
+        try progress(TransferUpdate(u.phase,u.label,u.stats,u.total,min(0.55,p)*scale))
     }
     let report=try pack(sources,home:home,output:file,password:password,excludingApp:app,flavor:flavor,reviewedInventory:reviewedInventory,scope:scope,progress:packing)
     let written=Set(report.overview.ids)
     var dest=parent.child(backupName(sources.filter{written.contains($0.id)},at:report.overview.date,flavor:flavor,scope:report.overview.scope ?? BackupScope()))
-    if try info(dest) != nil { dest=parent.child(dest.deletingPathExtension().lastPathComponent+"_"+String(UUID().uuidString.prefix(6))+".zip") }
+    if (try? info(dest)) != nil { dest=parent.child(dest.deletingPathExtension().lastPathComponent+"_"+String(UUID().uuidString.prefix(6))+".zip") }
     let entry=payload.child(dest.deletingPathExtension().lastPathComponent+".aport")
     try moveNew(file,entry)
     let zip=scratch.child("portable.zip")
     try zipPayload(payload,output:zip) { u in
-        try progress(TransferUpdate(.copy,"封装加密数据 ZIP",u.stats,u.total,min(0.60,0.55+0.05*u.fraction)))
+        try progress(TransferUpdate(.copy,"封装加密数据 ZIP",u.stats,u.total,min(0.60,0.55+0.05*u.fraction)*scale))
     }
     try fm.removeItem(at:entry)
     // Use the actual final ZIP, not the intermediate stream. Never stage
     // decrypted content on the removable drive or in an active client root.
     let check=try OpenedPack(zip,home:home) { u in
-        try progress(TransferUpdate(.verify,"回读 ZIP · 校验 CRC",u.stats,u.total,min(0.65,0.60+0.05*u.fraction)))
+        try progress(TransferUpdate(.verify,"回读 ZIP · 校验 CRC",u.stats,u.total,min(0.65,0.60+0.05*u.fraction)*scale))
     }
     do {
         defer {check.close()}
         try trialRead(check.file,home:home,password:password,expected:report) {u in
-            try progress(TransferUpdate(.verify,"试还原 · "+u.label,u.stats,u.total,0.65+0.33*u.fraction/0.96))
+            let f=u.label=="清理本机暂存" ? min(0.98,0.92+0.06*u.fraction):min(0.92,0.65+0.27*u.fraction/0.96)
+            try progress(TransferUpdate(.verify,"试还原 · "+u.label,u.stats,u.total,f*scale))
         }
     }
+    if volume.external || travelling {
+        var interrupted=false
+        try beforePublish()
+        do {
+            if volume.external {
+                try volume.publish(zip,to:dest,progress:{u in
+                    do {try progress(u)} catch {interrupted=true;throw error}
+                },confirm:{do {try beforePublish()} catch {interrupted=true;throw error}})
+            } else {try volume.check();try moveNew(zip,dest)}
+        } catch {
+            if interrupted {throw error}
+            try progress(TransferUpdate(.copy,"保留本机校验包",report.stats,report.stats,0.995))
+            try beforePublish()
+            let reason=error.localizedDescription
+            let folder=home.child("AgentPort 本机备份 "+timestamp())
+            let local=folder.child(dest.lastPathComponent)
+            do {try mkdirPrivate(folder);try moveNew(zip,local);dest=local}
+            catch {retain=true;dest=zip}
+            notice("未能确认写入目标盘。已保留本机加密备份，请从以下位置复制，勿误认为移动硬盘已有可用副本。\n"+dest.path+"\n"+reason)
+            try? progress(TransferUpdate(.done,"仅保存在本机",report.stats,report.stats,1))
+            return (dest,report)
+        }
+        // A companion is optional. Failure must not invalidate a verified ZIP.
+        do {
+            try volume.check()
+            let candidate=try companionURL(for:app,in:parent)
+            if candidate != app,try info(candidate)==nil {
+                let temp=parent.child(".AgentPort-copy-"+UUID().uuidString)
+                try mkdirPrivate(temp);defer {try? fm.removeItem(at:temp)}
+                let staged=temp.child("AgentPort.app")
+                try fm.copyItem(at:app,to:staged)
+                guard try sameBundle(app,staged) else {throw Failure("应用副本校验失败。")}
+                try volume.check();try moveNew(staged,candidate)
+            }
+        } catch {notice("目标盘 ZIP 已回读通过，但未能确认同行应用。请另行携带 AgentPort。\n"+error.localizedDescription)}
+        try? progress(TransferUpdate(.done,"目标盘副本已核对",report.stats,report.stats,1))
+        return (dest,report)
+    }
+    guard let companion else {throw Failure("同行应用位置不可用。")}
     let publishApp=try info(companion) == nil
     let staged=scratch.child("AgentPort.app")
     if publishApp {
@@ -115,10 +255,23 @@ func trialRead(_ file:URL,home:URL,password:String,expected:Report?,progress:Pro
     let outcome=Result { () throws -> Report in
         try mkdirPrivate(stage)
         let report=try readPack(file,password:password,expected:expected,staging:stage,progress:progress)
-        try progress(TransferUpdate(.verify,"清理本机暂存",report.stats,report.stats,0.96))
         return report
     }
-    do {try fm.removeItem(at:folder)} catch {throw Failure("[T02] 未能清除试还原的明文暂存，请手动移除："+folder.path)}
+    if case .success(let report)=outcome {
+        let total=Stats(files:report.stats.files)
+        var stop:Error?
+        func update(_ count:Int) {
+            guard stop==nil else {return}
+            do {try progress(TransferUpdate(.verify,"清理本机暂存",Stats(files:count),total,Double(count)/Double(max(1,total.files))))}
+            catch {stop=error}
+        }
+        update(0)
+        do {try clearTrial(folder,total:total,onCount:update)}
+        catch {do {try fm.removeItem(at:folder)} catch {throw Failure("[T02] 未能清除试还原的明文暂存，请手动移除："+folder.path)}}
+        if let stop {throw stop}
+    } else {
+        do {try fm.removeItem(at:folder)} catch {throw Failure("[T02] 未能清除试还原的明文暂存，请手动移除："+folder.path)}
+    }
     _=try outcome.get()
 }
 

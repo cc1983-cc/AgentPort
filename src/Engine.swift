@@ -469,6 +469,46 @@ func mkdirPrivate(_ url: URL) throws {
     guard mkdir(url.path, 0o700) == 0 else { throw Failure("无法新建目录 \(url.path)：\(String(cString: strerror(errno)))") }
 }
 
+// Only used for the newly-created private trial tree. Enumerate relative to
+// pinned directory descriptors, never through an unpacked symbolic link. Count
+// actual unlinks, not directories or elapsed seconds. Never cancel mid-cleanup.
+func clearTrial(_ folder:URL, total:Stats, onCount:(Int)->Void) throws {
+    let failure=Failure("[T02] 无法清理试还原暂存："+folder.path)
+    let name=folder.lastPathComponent
+    guard name.hasPrefix(".ap-t-"),name.utf8.count==14,let identity=try info(folder),
+          identity.st_mode & S_IFMT == S_IFDIR,identity.st_uid==geteuid(),identity.st_mode & 0o077 == 0 else {throw failure}
+    var count=0
+    func clear(_ fd:Int32, depth:Int) throws {
+        guard fd>=0 else {throw failure}
+        var st=stat()
+        guard depth<260, fstat(fd,&st)==0,st.st_dev==identity.st_dev,
+              (depth>0 || st.st_ino==identity.st_ino),let dir=fdopendir(fd) else {close(fd);throw failure}
+        defer {closedir(dir)}
+        while true {
+            errno=0
+            guard let entry=readdir(dir) else {if errno != 0 {throw failure};break}
+            let kind=Int32(entry.pointee.d_type)
+            try withUnsafePointer(to:&entry.pointee.d_name) { array in
+                try array.withMemoryRebound(to:CChar.self,capacity:Int(MAXPATHLEN)) { part in
+                    if strcmp(part,".")==0 || strcmp(part,"..")==0 {return}
+                    var directory=kind==DT_DIR
+                    if kind==DT_UNKNOWN {
+                        var node=stat()
+                        guard fstatat(fd,part,&node,AT_SYMLINK_NOFOLLOW)==0 else {throw failure}
+                        directory=node.st_mode & S_IFMT == S_IFDIR
+                    }
+                    if directory {try clear(openat(fd,part,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC),depth:depth+1)}
+                    guard unlinkat(fd,part,directory ? AT_REMOVEDIR:0)==0 else {throw failure}
+                    if !directory {count+=1;if count%128==0 && count<total.files {onCount(count)}}
+                }
+            }
+        }
+    }
+    try clear(open(folder.path,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC),depth:0)
+    guard let now=try info(folder),now.st_dev==identity.st_dev,now.st_ino==identity.st_ino,rmdir(folder.path)==0 else {throw failure}
+    onCount(count)
+}
+
 // Decode into a newly created private staging area only. Directory boundaries
 // are structural, not paths from the archive. Existing entries are never opened.
 func readPack(_ file: URL, password: String, expected: Report? = nil, staging: URL? = nil, progress: ProgressSink) throws -> Report {

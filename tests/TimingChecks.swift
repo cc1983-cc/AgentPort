@@ -95,13 +95,14 @@ import Foundation
         try mkdirPrivate(destination)
         func time()->Double {ProcessInfo.processInfo.systemUptime}
         func measure<T>(_ name:String,_ run:(@escaping ProgressSink)throws->T)throws->T {
-            var samples=[(Double,Double,Double)](),clock=TransferClock(),last=0.0,stage=TransferUpdate.Phase.done
+            var samples=[(Double,Double,Double)](),clock=TransferClock(),last=0.0,stage=TransferUpdate.Phase.done,cleaning=false
             let start=time()
             let value=try run { event in
                 let now=time()
-                if stage != event.phase || now-last>0.10 || event.label.contains("清理本机") {
-                    if stage != event.phase || event.label.contains("清理本机") {print("REAL",name,event.phase.rawValue,event.label,"elapsed",now-start)}
-                    stage=event.phase;last=now
+                let cleanup=event.label=="试还原 · 清理本机暂存"
+                if stage != event.phase || now-last>=0.10 || cleanup != cleaning || event.label=="正在写入最后一块数据" {
+                    if stage != event.phase || cleanup != cleaning {print("REAL",name,event.phase.rawValue,event.label,"elapsed",now-start)}
+                    stage=event.phase;last=now;cleaning=cleanup
                     clock.observe(event,at:now)
                     _=clock.display(at:now)
                     if let left=clock.remainingSeconds {samples.append((now-start,left,event.fraction))}

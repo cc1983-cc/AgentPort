@@ -236,15 +236,15 @@ import Foundation
         let (_,excluded)=try makeDelivery(discover(newSource),home:newSource,parent:redirected,app:appInSource,password:pass,progress:noop)
         try expect(excluded.stats.files==1 && excluded.stats.skipped==1 && excluded.stats.bytes==small.count,"工作区内改名的运行应用也不会进入加密数据")
         events=[]
-        let conflict=base.child("Collision"), alt=conflict.child("AgentPort 1.94.app")
+        let conflict=base.child("Collision"), alt=conflict.child("AgentPort 1.95.app")
         try set(conflict,"AgentPort.app/Contents/Info.plist",small)
         _=try makeDelivery(selected,home:src,parent:conflict,app:app,password:pass,progress:noop)
         try expect(try Data(contentsOf:conflict.child("AgentPort.app/Contents/Info.plist"))==small && command("/usr/bin/codesign",["--verify","--strict","--all-architectures",alt.path]) && companionURL(for:app,in:conflict)==alt,"旧应用不改动，另存并复用有版本号的同行应用")
         let blocked=base.child("Occupied");try mkdirPrivate(blocked)
         try fm.createSymbolicLink(at:blocked.child("AgentPort.app"),withDestinationURL:app)
-        try set(blocked,"AgentPort 1.94.app",small)
+        try set(blocked,"AgentPort 1.95.app",small)
         try reject("文件与符号链接同时占位时拒绝覆盖","占用") { _=try makeDelivery(selected,home:src,parent:blocked,app:app,password:pass,progress:noop) }
-        try expect(try Data(contentsOf:blocked.child("AgentPort 1.94.app"))==small && fm.destinationOfSymbolicLink(atPath:blocked.child("AgentPort.app").path)==app.path && fm.contentsOfDirectory(atPath:blocked.path).count==2,"占位文件和链接均未改变，未产生临时文件")
+        try expect(try Data(contentsOf:blocked.child("AgentPort 1.95.app"))==small && fm.destinationOfSymbolicLink(atPath:blocked.child("AgentPort.app").path)==app.path && fm.contentsOfDirectory(atPath:blocked.path).count==2,"占位文件和链接均未改变，未产生临时文件")
         let race=base.child("Race");try mkdirPrivate(race)
         try reject("发布时目标应用被抢占，禁止覆盖") { _=try makeDelivery(selected,home:src,parent:race,app:app,password:pass,beforePublish:{try set(race,"AgentPort.app",small)},progress:noop) }
         try expect(try Data(contentsOf:race.child("AgentPort.app"))==small && fm.contentsOfDirectory(atPath:race.path)==["AgentPort.app"],"并发写入的应用不被覆盖，未发布残缺压缩包")
@@ -278,7 +278,7 @@ import Foundation
         try expect(try info(emptyDSH.child(desktop+"node_modules"))==nil && info(emptyDSH.child(work+"/.venv"))==nil && Data(contentsOf:emptyDSH.child(work+"/deliverables/proof.txt"))==small,"空白目标可还原轻量包中的交付物，确实不含依赖")
         try set(dsh,desktop+mod+"package.json",Data(#"{"name":"example-plugin-192","version":"2.0.0"}"#.utf8))
         try reject("插件版本在预览后改变时禁止发布","预览") {_=try makeDelivery(items,home:dsh,parent:carry,app:app,password:pass,flavor:.environment,reviewedInventory:inventory,progress:noop)}
-        for version in ["1.0","1.1","1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91","1.92","1.93"] {
+        for version in ["1.0","1.1","1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91","1.92","1.93","1.94"] {
             let legacy = base.deletingLastPathComponent().child(version+"/legacy.aport")
             if !fm.fileExists(atPath:legacy.path) { continue }
             let fresh = base.child("NewMac"+version); try mkdirPrivate(fresh)
@@ -291,7 +291,7 @@ import Foundation
             }
             let oldReport = try readPack(legacy,password:"fixture-only",progress:noop)
             let oldRows = reader.compare(oldReport.overview)
-            try expect(oldRows.first?.source == (["1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91","1.92","1.93"].contains(version) ? "未检测到" : "旧包未记录") && oldRows.risk != nil && oldReport.overview.inventory == nil,"\(version) 旧包不误判为版本一致")
+            try expect(oldRows.first?.source == (["1.2","1.3","1.5","1.6","1.7","1.8","1.9","1.91","1.92","1.93","1.94"].contains(version) ? "未检测到" : "旧包未记录") && oldRows.risk != nil && oldReport.overview.inventory == nil,"\(version) 旧包不误判为版本一致")
             let oldPlan = RestorePlan(home:fresh,file:legacy,report:oldReport,tag:timestamp())
             let oldCopy = try oldPlan.run(password:"fixture-only",app:app,beforeCommit:{},progress:noop)
             try expect(try oldCopy == nil && Data(contentsOf:fresh.child(".dsh/sessions/example.json")) == Data("旧版模拟会话".utf8),"还原 \(version) 生成的旧版备份到空白主目录")
