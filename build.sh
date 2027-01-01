@@ -1,10 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p build/AgentPort.iconset release/AgentPort.app/Contents/{MacOS,Resources}
+mkdir -p build release/AgentPort.app/Contents/{MacOS,Resources}
 app=release/AgentPort.app
-swift Icon.swift build/AgentPort.iconset
-iconutil -c icns build/AgentPort.iconset -o "$app/Contents/Resources/AgentPort.icns"
+cp AgentPort-Art/{AgentPort.icns,AgentPort-Logo.png,AgentPort-Logo-Dark.png} "$app/Contents/Resources/"
 cp Info.plist "$app/Contents/Info.plist"
 cp 使用说明.txt "$app/Contents/Resources/"
 cp 使用说明.txt release/

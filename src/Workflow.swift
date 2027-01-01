@@ -26,14 +26,15 @@ struct Root: View {
     }
     private var rail: some View {
         VStack(alignment:.leading,spacing:0) {
-            HStack(spacing:9) {
-                Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:46,height:46)
-                VStack(alignment:.leading,spacing:3) {
-                    Text("AgentPort").font(.system(size:21,weight:.bold,design:.rounded))
-                    Text("智能体迁移助手  ·  1.3").font(.system(size:11)).foregroundStyle(muted)
+            VStack(alignment:.leading,spacing:9) {
+                AgentPortLogo(width:176)
+                HStack {
+                    Text("智能体迁移助手").font(.system(size:12)).foregroundStyle(muted)
+                    Spacer()
+                    Text(appVersion).font(.system(size:11,weight:.semibold)).foregroundStyle(accent).padding(.horizontal,8).padding(.vertical,3).background(pale,in:Capsule())
                 }
             }
-            Divider().padding(.vertical,25)
+            Divider().padding(.vertical,17)
             Text(m.restore ? "还原到这台 Mac" : "从这台 Mac 备份").font(.system(size:12,weight:.medium)).foregroundStyle(muted).padding(.bottom,20)
             ForEach(0..<4,id:\.self) { i in
                 let active = m.step == i, done = i < m.step || m.step == 3
@@ -80,7 +81,7 @@ struct Root: View {
             HStack(spacing:2) {
                 mode(false); mode(true)
                 Button { m.reset(); m.merging = true } label: {
-                    Label("选择迁移与合并",systemImage:"square.stack.3d.up").font(.system(size:13,weight:.semibold)).padding(.horizontal,9).frame(height:31).foregroundStyle(accent)
+                    Label("选择迁移与合并",systemImage:"square.stack.3d.up").font(.system(size:13,weight:.semibold)).fixedSize(horizontal:true,vertical:false).padding(.horizontal,9).frame(height:31).foregroundStyle(accent)
                 }.buttonStyle(.plain)
             }.padding(4).background(canvas,in:RoundedRectangle(cornerRadius:11))
         }

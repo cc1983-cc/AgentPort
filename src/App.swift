@@ -9,6 +9,23 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.5"
+
+struct AgentPortLogo: View {
+    @Environment(\.colorScheme) private var scheme
+    let width: CGFloat
+    static let light = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort-Logo.png"))
+    static let dark = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort-Logo-Dark.png"))
+    var body: some View {
+        if let logo = scheme == .dark ? Self.dark : Self.light {
+            Image(nsImage:logo).resizable().renderingMode(.original).interpolation(.high)
+                .scaledToFit().frame(width:width).accessibilityLabel("AgentPort")
+        } else {
+            Text("AgentPort").font(.system(size:21,weight:.bold,design:.rounded))
+        }
+    }
+}
+
 func adaptive(_ light: Int, _ dark: Int) -> Color {
     Color(nsColor: NSColor(name:nil) { appearance in
         let rgb = appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? dark : light

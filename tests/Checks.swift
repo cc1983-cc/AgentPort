@@ -97,6 +97,10 @@ import Foundation
             check.arguments = ["--verify","--strict","--all-architectures",kit.child("AgentPort.app").path]
             try check.run(); check.waitUntilExit()
             try expect(check.terminationStatus == 0 && fm.fileExists(atPath:kit.child("使用说明.txt").path),"真实随包 App 副本签名及说明")
+            for name in ["AgentPort.icns","AgentPort-Logo.png","AgentPort-Logo-Dark.png"] {
+                let rel = "Contents/Resources/"+name
+                try expect(try Data(contentsOf:app.child(rel)) == Data(contentsOf:kit.child("AgentPort.app/"+rel)),"便携套件内置美术资源完整："+name)
+            }
         }
         try reject("取消打包", "取消") { _ = try makeKit(inputs,home:src,parent:out,app:app,password:pass,progress:{ if $0.phase == .pack && $0.fraction > 0.2 { throw Failure("取消") } }) }
         try expect(try fm.contentsOfDirectory(atPath:out.path).count == 1,"取消后清理未完成的套件")
@@ -143,13 +147,13 @@ import Foundation
         try set(zero,"empty.txt",Data())
         _ = try makeKit([Source(id:"extra:Empty",url:zero)],home:src,parent:out,app:app,password:pass,progress:track)
         try trace("零字节文件",[.scan,.pack,.verify,.copy,.done])
-        for version in ["1.0","1.1","1.2"] {
+        for version in ["1.0","1.1","1.2","1.3"] {
             let legacy = base.deletingLastPathComponent().child(version+"/legacy.aport")
             if !fm.fileExists(atPath:legacy.path) { continue }
             let fresh = base.child("NewMac"+version); try mkdirPrivate(fresh)
             let oldReport = try readPack(legacy,password:"fixture-only",progress:noop)
             let oldRows = reader.compare(oldReport.overview)
-            try expect(oldRows.first?.source == (version == "1.2" ? "未检测到" : "旧包未记录") && oldRows.risk != nil,"\(version) 旧包不误判为版本一致")
+            try expect(oldRows.first?.source == (["1.2","1.3"].contains(version) ? "未检测到" : "旧包未记录") && oldRows.risk != nil,"\(version) 旧包不误判为版本一致")
             let oldPlan = RestorePlan(home:fresh,file:legacy,report:oldReport,tag:timestamp())
             let oldCopy = try oldPlan.run(password:"fixture-only",app:app,beforeCommit:{},progress:noop)
             try expect(try oldCopy == nil && Data(contentsOf:fresh.child(".dsh/sessions/example.json")) == Data("旧版模拟会话".utf8),"还原 \(version) 生成的旧版备份到空白主目录")

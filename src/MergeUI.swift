@@ -133,9 +133,10 @@ struct MergeWizard:View {
     private var header:some View {
         VStack(spacing:17) {
             HStack(spacing:10) {
-                Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:40,height:40)
-                Text("选择迁移与合并").font(.system(size:21,weight:.semibold))
-                Text("离线 · 1.3").font(.system(size:11)).foregroundStyle(accent).padding(.horizontal,9).padding(.vertical,4).background(pale,in:Capsule())
+                AgentPortLogo(width:170).frame(height:40)
+                Divider().frame(height:23).padding(.horizontal,6)
+                Text("选择迁移与合并").font(.system(size:20,weight:.semibold))
+                Text("离线 · \(appVersion)").font(.system(size:11)).foregroundStyle(accent).padding(.horizontal,9).padding(.vertical,4).background(pale,in:Capsule())
                 Spacer()
                 Button { flow.reset(); m.merging=false } label: { Label(page == 4 ? "返回首页" : "退出合并",systemImage:"xmark.circle") }.buttonStyle(.plain).foregroundStyle(muted)
             }

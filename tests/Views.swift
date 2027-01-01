@@ -33,6 +33,9 @@ import SwiftUI
         _ = try pack(discover(source),home:source,output:sample,password:"fixture-only",progress:{ _ in })
         let app = NSApplication.shared
         app.applicationIconImage = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort.icns"))
+        guard app.applicationIconImage?.isValid == true, AgentPortLogo.light?.isValid == true, AgentPortLogo.dark?.isValid == true,
+              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.5" else { throw Failure("missing icon, wordmark or version") }
+        print("PASS release 1.5 icon and both wordmarks decode")
         let model = Model()
         model.parent = URL(fileURLWithPath:"/Volumes/Backup")
         guard model.picked.count == 5, model.ready else { throw Failure("fixture discovery mismatch") }

@@ -1,0 +1,12 @@
+AgentPort ｜标志与应用图标
+
+Mac 应用：AgentPort.icns（16–1024 像素）。AgentPort.iconset 是对应的 10 张多分辨率 PNG，包含标准与 Retina 版本。
+Windows 应用：AgentPort.ico（16–256 像素）。
+独立图标：AgentPort-Icon.png（透明圆角，1024 × 1024）与 AgentPort-Icon.svg（矢量）。
+由系统裁切圆角时：AgentPort-FullBleed.png（不透明方形，1024 × 1024）。
+横版标志：浅底使用 AgentPort-Logo；深底使用 AgentPort-Logo-Dark。PNG 均为透明背景，SVG 中的字标为矢量路径，不需要安装字体。
+
+AgentPort 1.3 源码接入（可选）：
+将 AgentPort.icns 复制到与 build.sh 同级的目录。把 build.sh 中生成图标的 swift Icon.swift 和 iconutil 两行替换为下面这一行，再按原方式构建和签名：
+cp AgentPort.icns "$app/Contents/Resources/AgentPort.icns"
+请勿直接覆盖已签名应用包内的资源，否则可能破坏签名。
