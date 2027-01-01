@@ -1,17 +1,6 @@
 import SwiftUI
 import AppKit
 
-struct ActionStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-    func makeBody(configuration:Configuration) -> some View {
-        configuration.label.padding(.horizontal,21).frame(height:42)
-            .foregroundColor(enabled ? buttonInk : muted)
-            .background(enabled ? primaryButton : canvas,in:RoundedRectangle(cornerRadius:11))
-            .overlay(RoundedRectangle(cornerRadius:11).stroke(enabled ? Color.clear : stroke))
-            .opacity(configuration.isPressed ? 0.8 : 1)
-    }
-}
-
 struct Root: View {
     @ObservedObject var m: Model
     private var steps: [String] {
@@ -27,37 +16,34 @@ struct Root: View {
     private var rail: some View {
         VStack(alignment:.leading,spacing:0) {
             VStack(alignment:.leading,spacing:9) {
-                AgentPortLogo(width:176)
+                AgentPortLogo(width:188)
                 HStack {
                     Text("智能体迁移助手").font(.system(size:12)).foregroundStyle(muted)
                     Spacer()
-                    Text(appVersion).font(.system(size:11,weight:.semibold)).foregroundStyle(accent).padding(.horizontal,8).padding(.vertical,3).background(pale,in:Capsule())
+                    Text(appVersion).versionTag()
                 }
             }
             Divider().padding(.vertical,17)
-            Text(m.restore ? "还原到这台 Mac" : "从这台 Mac 备份").font(.system(size:12,weight:.medium)).foregroundStyle(muted).padding(.bottom,20)
+            Label(m.restore ? "还原到这台 Mac" : "从这台 Mac 备份",systemImage:"laptopcomputer").font(.system(size:12,weight:.semibold)).foregroundStyle(accent).padding(.bottom,17)
             ForEach(0..<4,id:\.self) { i in
                 let active = m.step == i, done = i < m.step || m.step == 3
                 HStack(spacing:13) {
-                    ZStack {
-                        Circle().fill(active ? primaryButton : done ? pale : Color.clear)
-                        Circle().stroke(active || done ? Color.clear : stroke,lineWidth:1.3)
-                        if done { Image(systemName:"checkmark").font(.system(size:13,weight:.bold)) }
-                        else { Text("\(i+1)").font(.system(size:14,weight:.semibold,design:.rounded)) }
-                    }.foregroundColor(active ? buttonInk : done ? accent : muted).frame(width:31,height:31)
+                    Token(number:i+1,active:active,done:done)
                     VStack(alignment:.leading,spacing:5) {
-                        Text(steps[i]).font(.system(size:14,weight:active ? .bold : .medium)).foregroundColor(active ? accent : done ? ink : muted)
+                        Text(steps[i]).font(.system(size:14,weight:active ? .bold : .medium)).foregroundColor(active || done ? ink : muted)
                         Text(hints[i]).font(.system(size:11)).foregroundStyle(muted)
                     }
                 }.accessibilityElement(children:.combine)
-                if i < 3 { Rectangle().fill(done ? accent.opacity(0.65) : stroke).frame(width:1.5,height:30).padding(.leading,15).padding(.vertical,5) }
+                if i < 3 { Capsule().fill(accent.opacity(done ? 0.68 : 0.20)).frame(width:3,height:23).padding(.leading,14.5).padding(.vertical,5) }
             }
             Spacer()
-            Label("离线处理  ·  AES-256",systemImage:"lock.shield").foregroundStyle(muted).font(.system(size:12))
+            Label("离线处理  ·  AES-256",systemImage:"lock.shield.fill").foregroundStyle(muted).font(.system(size:12,weight:.medium))
             Button { NSWorkspace.shared.open(bundle.child("Contents/Resources/使用说明.txt")) } label: {
                 Label("使用说明",systemImage:"questionmark.circle")
-            }.buttonStyle(.plain).foregroundStyle(accent).padding(.top,16)
-        }.padding(.horizontal,24).padding(.vertical,29).frame(width:226,alignment:.leading).background(canvas)
+            }.buttonStyle(.plain).foregroundStyle(accent).padding(.top,13)
+        }.padding(.horizontal,23).padding(.top,24).padding(.bottom,132).frame(width:236,alignment:.leading)
+            .overlay(alignment:.bottom) { Harbor().frame(height:122).clipShape(RoundedRectangle(cornerRadius:24,style:.continuous)) }
+            .enamel(.rail,24,4)
     }
     private func mode(_ restore: Bool) -> some View {
         let on = m.restore == restore
@@ -67,15 +53,17 @@ struct Root: View {
         } label: {
             Label(restore ? "还原" : "备份",systemImage:restore ? "arrow.down.to.line" : "arrow.up.to.line")
                 .font(.system(size:13,weight:.semibold)).frame(width:78,height:31)
-                .foregroundColor(on ? accent : muted).background(on ? surface : Color.clear,in:RoundedRectangle(cornerRadius:8))
-                .overlay(RoundedRectangle(cornerRadius:8).stroke(on ? stroke : .clear)).contentShape(Rectangle())
+                .foregroundColor(on ? accent : muted).background { if on { Color.clear.enamel(.card,12,2) } }.contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
     private var header: some View {
         HStack {
             VStack(alignment:.leading,spacing:7) {
-                Text(m.step == 3 ? "全部完成" : "第 \(m.step+1) 步  /  共 4 步").font(.system(size:12,weight:.medium)).foregroundStyle(accent)
-                Text(steps[m.step]).font(.system(size:25,weight:.semibold))
+                HStack(spacing:5) {
+                    ForEach(0..<4,id:\.self) { i in Capsule().fill(i <= m.step ? accent : stroke).frame(width:i == m.step ? 18:6,height:5) }
+                    Text(m.step == 3 ? "全部完成" : "第 \(m.step+1) 步 / 共 4 步").font(.system(size:11,weight:.semibold)).foregroundStyle(accent).padding(.leading,3)
+                }
+                Text(steps[m.step]).font(.system(size:24,weight:.bold,design:.rounded)).lineLimit(1)
             }
             Spacer()
             HStack(spacing:2) {
@@ -83,14 +71,14 @@ struct Root: View {
                 Button { m.reset(); m.merging = true } label: {
                     Label("选择迁移与合并",systemImage:"square.stack.3d.up").font(.system(size:13,weight:.semibold)).fixedSize(horizontal:true,vertical:false).padding(.horizontal,9).frame(height:31).foregroundStyle(accent)
                 }.buttonStyle(.plain)
-            }.padding(4).background(canvas,in:RoundedRectangle(cornerRadius:11))
+            }.padding(5).enamel(.field,16,0)
         }
     }
     private func note(_ text: String, warning: Bool = false) -> some View {
         HStack(alignment:.top,spacing:9) {
             Image(systemName:warning ? "exclamationmark.triangle.fill" : "info.circle").foregroundColor(warning ? caution : accent)
             Text(text).font(.system(size:12)).lineSpacing(4).fixedSize(horizontal:false,vertical:true).foregroundColor(warning ? caution : muted)
-        }.frame(maxWidth:.infinity,alignment:.leading).padding(13).background(warning ? caution.opacity(0.10) : pale,in:RoundedRectangle(cornerRadius:10))
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(13).enamel(warning ? .alert : .note,14,1.5)
     }
     private func sourceRow(_ group: Group) -> some View {
         let on = m.selected.contains(group.id), empty = group.sources.isEmpty
@@ -99,7 +87,7 @@ struct Root: View {
             if on { m.selected.remove(group.id) } else { m.selected.insert(group.id) }
         } label: {
             HStack(spacing:13) {
-                Image(systemName:group.symbol).font(.system(size:17)).foregroundColor(on ? accent : muted).frame(width:35,height:35).background(surface,in:RoundedRectangle(cornerRadius:9))
+                Tile(icon:group.symbol,style:Tile.color(group.id)).saturation(on ? 1 : 0.35)
                 VStack(alignment:.leading,spacing:4) {
                     Text(group.name).font(.system(size:14,weight:.semibold)).lineLimit(1)
                     Text(empty ? "未检测到本地数据" : custom ? "自选目录 · 独立导入" : "\(group.sources.count) 处数据  ·  \(group.sources[0].url.lastPathComponent)").font(.system(size:11)).foregroundStyle(muted).lineLimit(1)
@@ -108,12 +96,12 @@ struct Root: View {
                 if !empty && !custom && group.id != "projects" {
                     Text(m.versions[group.id]?.text ?? "版本未知").font(.system(size:12)).foregroundStyle(muted).lineLimit(1).help(m.versions[group.id]?.text ?? "未获取到客户端版本")
                 }
-                Image(systemName:on ? "checkmark.circle.fill" : "circle").font(.system(size:19)).foregroundColor(on ? accent : muted)
-            }.padding(.horizontal,13).frame(height:55).background(on ? pale : canvas,in:RoundedRectangle(cornerRadius:11)).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(empty).opacity(empty ? 0.62 : 1).help(group.sources.map(\.url.path).joined(separator:"\n"))
+                Tick(selected:on)
+            }.padding(.horizontal,15).frame(height:55).enamel(on ? .picked : .card,17,2.5).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(empty).opacity(empty ? 0.62 : 1).accessibilityValue(on ? "已选" : "未选").help(group.sources.map(\.url.path).joined(separator:"\n"))
     }
     private var sources: some View {
-        VStack(spacing:13) {
+        VStack(spacing:10) {
             HStack(spacing:16) {
                 Text("已选 \(m.selected.count) 项，含 \(m.picked.count) 处数据").foregroundStyle(muted)
                 Spacer()
@@ -121,7 +109,7 @@ struct Root: View {
                 Button { m.detect() } label: { Label("重新检测",systemImage:"arrow.clockwise") }.help("刷新版本并重新全选")
             }.buttonStyle(.plain).foregroundStyle(accent)
             ScrollView {
-                VStack(spacing:7) { ForEach(m.groups) { sourceRow($0) } }.padding(.trailing,5)
+                VStack(spacing:10) { ForEach(m.groups) { sourceRow($0) } }.cellPadding()
             }
             HStack {
                 Button { m.selectFolder(extra:true) } label: { Label("添加目录",systemImage:"plus.circle") }
@@ -172,14 +160,13 @@ struct Root: View {
                 note("此包仅包含自选目录，没有可自动核对的客户端。请自行检查软件版本。")
                 Spacer()
             } else {
-                versionLine("客户端", "备份时", "这台 Mac", "对比结果",muted).foregroundStyle(muted).background(canvas,in:RoundedRectangle(cornerRadius:8))
+                versionLine("客户端", "备份时", "这台 Mac", "对比结果",muted).foregroundStyle(muted).enamel(.field,12,0)
                 ScrollView {
-                    VStack(spacing:1) {
+                    VStack(spacing:9) {
                         ForEach(m.comparison) { row in
-                            versionLine(row.name,row.source,row.local,row.status.rawValue,row.status == .same ? success : caution).frame(minHeight:39)
-                            Divider()
+                            versionLine(row.name,row.source,row.local,row.status.rawValue,row.status == .same ? success : caution).frame(minHeight:39).enamel(.card,13,2)
                         }
-                    }
+                    }.cellPadding()
                 }
                 if let risk = m.comparison.risk {
                     note(risk,warning:true)
@@ -213,7 +200,7 @@ struct Root: View {
     private var completed: some View {
         VStack(spacing:22) {
             Spacer()
-            Image(systemName:"checkmark.seal.fill").font(.system(size:54)).foregroundStyle(accent)
+            Tile(icon:"checkmark.seal.fill",style:.sun,size:68)
             ScrollView { Text(m.result).multilineTextAlignment(.center).lineSpacing(6).textSelection(.enabled).frame(maxWidth:.infinity) }.frame(maxHeight:230)
             Spacer()
         }
@@ -233,11 +220,11 @@ struct Root: View {
     }
     var body: some View {
         ZStack {
-            if m.merging { MergeWizard(m:m,flow:m.flow) } else {
-            HStack(spacing:0) {
+            PortBackground()
+            if m.merging { MergeWizard(m:m,flow:m.flow).padding(.horizontal,13).padding(.top,12).padding(.bottom,17) } else {
+            HStack(spacing:13) {
                 rail
-                Rectangle().fill(stroke).frame(width:1)
-                VStack(alignment:.leading,spacing:19) {
+                VStack(alignment:.leading,spacing:16) {
                     header
                     Divider()
                     VStack(alignment:.leading,spacing:0) {
@@ -250,14 +237,14 @@ struct Root: View {
                     }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
                     Divider()
                     controls
-                }.padding(.horizontal,32).padding(.vertical,26).background(surface)
-            }.disabled(m.job != nil)
+                }.padding(.horizontal,26).padding(.vertical,24).enamel(.panel,24,4)
+            }.padding(.horizontal,13).padding(.top,12).padding(.bottom,17).disabled(m.job != nil)
             }
             if let job = m.job {
                 Color.black.opacity(0.42).ignoresSafeArea()
                 TransferCard(m:m,job:job)
             }
-        }.frame(width:890,height:610).foregroundStyle(ink).tint(accent)
+        }.frame(width:windowSize.width,height:windowSize.height).foregroundStyle(ink).tint(accent)
         .onChange(of:m.job != nil) { busy in
             Delegate.busy = busy
             NSApp.windows.first(where: { $0.title == "AgentPort" })?.standardWindowButton(.closeButton)?.isEnabled = !busy

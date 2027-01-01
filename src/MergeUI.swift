@@ -136,30 +136,27 @@ struct MergeWizard:View {
                 AgentPortLogo(width:170).frame(height:40)
                 Divider().frame(height:23).padding(.horizontal,6)
                 Text("选择迁移与合并").font(.system(size:20,weight:.semibold))
-                Text("离线 · \(appVersion)").font(.system(size:11)).foregroundStyle(accent).padding(.horizontal,9).padding(.vertical,4).background(pale,in:Capsule())
+                Text("离线 · \(appVersion)").versionTag()
                 Spacer()
-                Button { flow.reset(); m.merging=false } label: { Label(page == 4 ? "返回首页" : "退出合并",systemImage:"xmark.circle") }.buttonStyle(.plain).foregroundStyle(muted)
+                Button { flow.reset(); m.merging=false } label: { Label(page == 4 ? "返回首页" : "退出合并",systemImage:"xmark.circle") }.buttonStyle(SmallButton())
             }
             HStack(spacing:10) {
                 ForEach(0..<5,id:\.self) { i in
                     let done = page > i || page == 4, active = page == i
-                    if i > 0 { Rectangle().fill(i <= page ? accent : stroke).frame(height:1) }
+                    if i > 0 { Capsule().fill(accent.opacity(i <= page ? 0.68:0.20)).frame(height:3) }
                     HStack(spacing:7) {
-                        ZStack {
-                            Circle().fill(active ? primaryButton : done ? pale : surface)
-                            if done { Image(systemName:"checkmark") } else { Text("\(i+1)") }
-                        }.font(.system(size:12,weight:.semibold)).foregroundColor(active ? buttonInk : done ? accent : muted).frame(width:25,height:25)
+                        Token(number:i+1,active:active,done:done,size:27)
                         Text(steps[i]).font(.system(size:13,weight:active ? .bold : .medium)).foregroundColor(active ? accent : muted)
                     }.fixedSize()
                 }
             }
-        }.padding(.horizontal,26).padding(.vertical,16).background(canvas)
+        }.padding(.horizontal,24).padding(.vertical,14).enamel(.note,20,2).padding(.horizontal,7).padding(.top,7)
     }
     private func note(_ text:String,_ warn:Bool=false) -> some View {
         HStack(alignment:.top,spacing:8) {
             Image(systemName:warn ? "exclamationmark.triangle.fill" : "info.circle")
             Text(text).lineSpacing(3).fixedSize(horizontal:false,vertical:true)
-        }.font(.system(size:12)).frame(maxWidth:.infinity,alignment:.leading).foregroundColor(warn ? caution : muted).padding(11).background(warn ? caution.opacity(0.09) : canvas,in:RoundedRectangle(cornerRadius:9))
+        }.font(.system(size:12)).frame(maxWidth:.infinity,alignment:.leading).foregroundColor(warn ? caution : muted).padding(11).enamel(warn ? .alert : .note,14,1.5)
     }
     private var addSources:some View {
         VStack(alignment:.leading,spacing:14) {
@@ -175,13 +172,14 @@ struct MergeWizard:View {
             Divider()
             HStack { Text("已校验来源  ·  \(flow.sources.count)").font(.headline); Spacer();Text("自动与这台 Mac 的现有数据对比").foregroundStyle(muted) }
             if flow.sources.isEmpty {
-                Spacer(); VStack(spacing:10) { Image(systemName:"square.stack.3d.up").font(.system(size:32)).foregroundStyle(accent);Text("逐个添加旧设备的备份，每个包可使用不同密码").foregroundStyle(muted) }.frame(maxWidth:.infinity); Spacer()
+                Spacer(); VStack(spacing:14) { Tile(icon:"square.stack.3d.up.fill",style:.sun,size:54);Text("逐个添加旧设备的备份，每个包可使用不同密码").foregroundStyle(muted) }.frame(maxWidth:.infinity); Spacer()
             } else {
                 ScrollView {
                     VStack(spacing:8) {
                         ForEach(flow.sources.indices,id:\.self) { i in
                             let s=flow.sources[i]
                             HStack(spacing:14) {
+                                Tile(icon:"externaldrive.fill",style:i.isMultiple(of:2) ? .teal : .sun)
                                 Text(sourceName(i)).font(.headline).foregroundStyle(accent)
                                 VStack(alignment:.leading,spacing:5) {
                                     Text(s.file.lastPathComponent).lineLimit(1).truncationMode(.middle).help(s.file.path)
@@ -189,9 +187,9 @@ struct MergeWizard:View {
                                 }
                                 Spacer(); Image(systemName:"checkmark.seal.fill").foregroundStyle(success)
                                 Button("移除") { flow.lab?.remove(i); flow.sources=flow.lab?.sources ?? []; flow.clearPlan() }.buttonStyle(.plain).foregroundStyle(muted)
-                            }.padding(14).background(canvas,in:RoundedRectangle(cornerRadius:11))
+                            }.padding(14).enamel(.card,16,2.5)
                         }
-                    }
+                    }.cellPadding()
                 }
             }
             note("分析不会替换现有数据。解锁需在本机临时存放完整解密内容，请预留空间。正常退出合并后清除暂存；旧设备和原始备份不变。")
@@ -212,20 +210,20 @@ struct MergeWizard:View {
             HStack {
                 Text("选择要迁移的项目").font(.system(size:17,weight:.semibold)); Spacer()
                 Button("清空选择") { flow.selected=[]; flow.choices=[:] }.buttonStyle(.plain).foregroundStyle(muted)
-                Button { flow.recommend() } label: { Label("智能推荐",systemImage:"wand.and.stars") }.buttonStyle(.plain).foregroundStyle(accent).padding(.leading,12)
+                Button { flow.recommend() } label: { Label("智能推荐",systemImage:"wand.and.stars") }.buttonStyle(SmallButton()).padding(.leading,12)
             }
             HStack(spacing:10) {
                 Picker("工具",selection:$flow.product) { ForEach(["全部工具"]+Set(flow.rows.map(\.product)).sorted(),id:\.self) { p in Text(p).tag(p) } }.labelsHidden().frame(width:163)
                 Picker("分类",selection:$flow.category) { ForEach(["全部","定时任务","会话","工作区","配置","仅另存","有冲突","已勾选"],id:\.self) { c in Text(c).tag(c) } }.labelsHidden().frame(width:110)
-                TextField("搜索任务名、ID 或路径",text:$flow.search).textFieldStyle(.roundedBorder)
+                TextField("搜索任务名、ID 或路径",text:$flow.search).textFieldStyle(.plain).padding(.horizontal,10).frame(height:30).enamel(.field,11,0)
                 Button(all && !allowed.isEmpty ? "取消筛选项全选" : "全选筛选结果") {
                     let ids=Set(allowed.map(\.id)); if all { flow.selected.subtract(ids) } else { flow.selected.formUnion(ids) }
-                }.disabled(allowed.isEmpty)
+                }.buttonStyle(SmallButton()).disabled(allowed.isEmpty)
             }
             HStack { Text("当前 \(list.count) 项"); Spacer(); Text("同路径或同任务 ID 且内容相同的版本会自动去重。点 ⓘ 看详情。") }.foregroundStyle(muted).font(.system(size:12))
             Divider()
             ScrollView {
-                LazyVStack(spacing:4) {
+                LazyVStack(spacing:8) {
                     if list.isEmpty { Text("没有匹配的项目，请更换筛选条件或返回添加来源。").foregroundStyle(muted).padding(.top,30) }
                     ForEach(list) { r in
                         let on=flow.selected.contains(r.id)
@@ -234,15 +232,15 @@ struct MergeWizard:View {
                                 if on { flow.selected.remove(r.id);flow.choices[r.id]=nil } else { flow.selected.insert(r.id) }
                             } label: {
                                 HStack(spacing:12) {
-                                    Image(systemName:r.same ? "checkmark.seal" : on ? "checkmark.square.fill" : "square").font(.system(size:16)).foregroundColor(on ? accent : muted)
+                                    if r.same { Image(systemName:"checkmark.seal").foregroundStyle(muted).frame(width:22) } else { Tick(selected:on) }
                                     title(r); Spacer()
-                                    Text(r.label).font(.system(size:12,weight:.medium)).foregroundColor(r.conflict ? caution : r.same ? muted : r.separate ? accent : success)
+                                    Text(r.label).font(.system(size:12,weight:.semibold)).foregroundColor(r.conflict ? caution : r.same ? muted : r.separate ? accent : success).padding(.horizontal,9).padding(.vertical,4).enamel(r.conflict ? .alert : .card,10,1)
                                 }.contentShape(Rectangle())
-                            }.buttonStyle(.plain).disabled(r.same)
+                            }.buttonStyle(.plain).disabled(r.same).accessibilityValue(on ? "已选" : "未选")
                             infoButton(r)
-                        }.padding(.horizontal,12).frame(height:48).background(on ? pale : canvas,in:RoundedRectangle(cornerRadius:9))
+                        }.padding(.horizontal,13).frame(height:49).enamel(on ? .picked : .card,15,2)
                     }
-                }.padding(.trailing,4)
+                }.cellPadding()
             }
             note("智能推荐选择所有可新增或需比对的任务、会话与工作区，不选配置和仅另存项。仅另存项不会写进客户端。跳过链接等 \(flow.plan?.skipped ?? 0) 项。")
         }
@@ -260,19 +258,22 @@ struct MergeWizard:View {
         return VStack(alignment:.leading,spacing:13) {
             HStack {
                 Text("\(conflicts.count) 项冲突 · \(flow.outstanding) 项待决定").font(.system(size:17,weight:.semibold));Spacer()
-                Button("剩余项全部保留") { var c=flow.choices; for r in conflicts where c[r.id] == nil { c[r.id] = .both };flow.choices=c }.disabled(flow.outstanding == 0)
+                Button("剩余项全部保留") { var c=flow.choices; for r in conflicts where c[r.id] == nil { c[r.id] = .both };flow.choices=c }.buttonStyle(SmallButton()).disabled(flow.outstanding == 0)
             }
             note("保留两者：同 ID 任务生成新编号并暂停；文件和会话优先保留本机，没有本机版本时写入首个来源，其余放入结果目录。只选一个来源会替换同位置的本机版本。",true)
             ScrollView {
                 LazyVStack(spacing:8) {
                     ForEach(conflicts) { r in
                         VStack(alignment:.leading,spacing:8) {
-                            HStack { title(r); Spacer(); infoButton(r); decisionPicker(r) }
+                            HStack(spacing:12) {
+                                Tile(icon:r.taskID != nil ? "clock.fill" : r.category == "会话" ? "bubble.left.fill" : "doc.fill",style:Tile.color(r.category),size:31)
+                                title(r); Spacer(); infoButton(r); decisionPicker(r)
+                            }
                             if let choice = flow.choices[r.id] { Text(r.outcome(choice)).font(.system(size:12)).foregroundStyle(accent) }
                             else { Text(r.versions.map { sourceName($0.source)+"："+$0.detail }.joined(separator:"   |   ")).lineLimit(2).font(.system(size:11)).foregroundStyle(muted) }
-                        }.padding(12).background(canvas,in:RoundedRectangle(cornerRadius:10))
+                        }.padding(.horizontal,14).padding(.vertical,10).enamel(flow.choices[r.id] == nil ? .card : .picked,16,2.5)
                     }
-                }.padding(.trailing,5)
+                }.cellPadding()
             }
         }
     }
@@ -304,7 +305,7 @@ struct MergeWizard:View {
     private var finish:some View {
         VStack(spacing:17) {
             Spacer()
-            Image(systemName:"checkmark.seal.fill").font(.system(size:50)).foregroundStyle(accent)
+            Tile(icon:"checkmark.seal.fill",style:.sun,size:64)
             if let r=flow.result {
                 Text("已处理 \(r.count) 项").font(.title2.bold())
                 Text("另存 \(r.saved) 个版本，保留 \(r.replaced) 份本机原件。请查看合并记录，并在客户端中核对任务和会话。")
@@ -327,12 +328,12 @@ struct MergeWizard:View {
     }
     var body:some View {
         VStack(spacing:0) {
-            header; Divider()
+            header
             VStack(alignment:.leading,spacing:0) {
                 switch page { case 0:addSources;case 1:selection;case 2:resolve;case 3:review;default:finish }
             }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).padding(.horizontal,26).padding(.vertical,17)
             Divider();footer.padding(.horizontal,26).padding(.vertical,15)
-        }.background(surface).disabled(m.job != nil)
+        }.enamel(.panel,24,4).disabled(m.job != nil)
         .sheet(item:$flow.detail) { r in
             VStack(alignment:.leading,spacing:13) {
                 Text(r.name).font(.title3.bold()).lineLimit(2)

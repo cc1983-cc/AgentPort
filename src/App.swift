@@ -9,7 +9,7 @@ let bundle = URL(fileURLWithPath:CommandLine.arguments[2])
 let home = fm.homeDirectoryForCurrentUser
 let bundle = Bundle.main.bundleURL
 #endif
-let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.5"
+let appVersion = Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.6"
 
 struct AgentPortLogo: View {
     @Environment(\.colorScheme) private var scheme
@@ -32,17 +32,6 @@ func adaptive(_ light: Int, _ dark: Int) -> Color {
         return NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha:1)
     })
 }
-let accent = adaptive(0x83591D,0xE6C58A)
-let primaryButton = adaptive(0x78501A,0xE5C58B)
-let buttonInk = adaptive(0xFFFFFF,0x282115)
-let ink = adaptive(0x292622,0xF6F3EC)
-let muted = adaptive(0x6A6359,0xBFBAB2)
-let pale = adaptive(0xF6EFE3,0x38332B)
-let surface = adaptive(0xFFFEFC,0x252524)
-let canvas = adaptive(0xF4F2ED,0x191918)
-let stroke = adaptive(0xE1DCD2,0x42413D)
-let caution = adaptive(0x994819,0xFFB77C)
-let success = adaptive(0x30684C,0xA7D2B0)
 
 func warning(_ ids: [String]) throws {
     var names = Set<String>()
@@ -262,7 +251,7 @@ final class Model: ObservableObject {
 
 extension View {
     func input() -> some View {
-        self.textFieldStyle(.plain).padding(.horizontal,12).frame(height:37).background(pale.opacity(0.7),in:RoundedRectangle(cornerRadius:8)).overlay(RoundedRectangle(cornerRadius:8).stroke(stroke))
+        self.textFieldStyle(.plain).padding(.horizontal,14).frame(height:40).enamel(.field,14,0)
     }
 }
 struct TransferCard: View {
@@ -292,8 +281,7 @@ struct TransferCard: View {
         let fraction = m.update?.fraction ?? 0
         VStack(alignment:.leading,spacing:16) {
             HStack(spacing:12) {
-                Image(systemName:icon).font(.system(size:20)).foregroundStyle(accent)
-                    .frame(width:44,height:44).background(pale,in:RoundedRectangle(cornerRadius:12))
+                Tile(icon:icon,style:.sun,size:46)
                 VStack(alignment:.leading,spacing:4) {
                     Text(m.status).font(.system(size:17,weight:.semibold))
                     Text(m.update?.label ?? "请稍候").foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
@@ -304,21 +292,22 @@ struct TransferCard: View {
             VStack(spacing:9) {
                 GeometryReader { g in
                     ZStack(alignment:.leading) {
-                        Capsule().fill(stroke)
-                        Capsule().fill(LinearGradient(colors:[primaryButton,adaptive(0xBE8C3B,0xFFDFAC)],startPoint:.leading,endPoint:.trailing))
-                            .frame(width:g.size.width * fraction).animation(.easeOut(duration:0.12),value:fraction)
+                        Color.clear.enamel(.field,9,0)
+                        if fraction > 0 {
+                            Color.clear.enamel(.teal,8,1.5).frame(width:max(0,(g.size.width-4)*fraction),height:12)
+                                .padding(.leading,2).animation(.easeOut(duration:0.12),value:fraction)
+                        }
                     }
-                }.frame(height:10).accessibilityElement().accessibilityLabel("总进度").accessibilityValue("\(m.update?.percent ?? 0)%")
+                }.frame(height:17).accessibilityElement().accessibilityLabel("总进度").accessibilityValue("\(m.update?.percent ?? 0)%")
                 HStack { Text(counts); Spacer(); Text(amount) }.monospacedDigit().foregroundStyle(muted).font(.system(size:12))
             }
             Divider()
             HStack {
                 Label(m.committing && !job.cancel.isCancelled ? "切换目录期间请勿退出" : "请保持硬盘连接", systemImage:"externaldrive").font(.system(size:12)).foregroundStyle(muted)
                 Spacer()
-                Button(job.cancel.isCancelled ? "正在取消…" : "取消操作") { job.cancel.cancel(); m.committing = true }.disabled(m.committing)
+                Button(job.cancel.isCancelled ? "正在取消…" : "取消操作") { job.cancel.cancel(); m.committing = true }.buttonStyle(SmallButton()).disabled(m.committing)
             }
-        }.padding(25).frame(width:442).background(surface,in:RoundedRectangle(cornerRadius:19))
-            .overlay(RoundedRectangle(cornerRadius:19).stroke(stroke)).shadow(color:.black.opacity(0.22),radius:20,y:8)
+        }.padding(27).frame(width:464).enamel(.panel,26,5).shadow(color:.black.opacity(0.20),radius:20,y:8)
     }
 }
 class Delegate: NSObject, NSApplicationDelegate {

@@ -34,13 +34,13 @@ import SwiftUI
         let app = NSApplication.shared
         app.applicationIconImage = NSImage(contentsOf:bundle.child("Contents/Resources/AgentPort.icns"))
         guard app.applicationIconImage?.isValid == true, AgentPortLogo.light?.isValid == true, AgentPortLogo.dark?.isValid == true,
-              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.5" else { throw Failure("missing icon, wordmark or version") }
-        print("PASS release 1.5 icon and both wordmarks decode")
+              Bundle(url:bundle)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String == "1.6" else { throw Failure("missing icon, wordmark or version") }
+        print("PASS release 1.6 icon and both wordmarks decode")
         let model = Model()
         model.parent = URL(fileURLWithPath:"/Volumes/Backup")
         guard model.picked.count == 5, model.ready else { throw Failure("fixture discovery mismatch") }
         let view = NSHostingView(rootView:Root(m:model))
-        let rect = NSRect(x:0,y:0,width:890,height:610)
+        let rect = NSRect(origin:.zero,size:windowSize)
         let window = NSWindow(contentRect:rect,styleMask:.borderless,backing:.buffered,defer:false)
         window.contentView = view
         func draw(_ name: String, _ mode: NSAppearance.Name) throws -> Double {

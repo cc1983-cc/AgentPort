@@ -19,6 +19,7 @@ run /bin/sh -c 'if /usr/bin/wc -c < "$1" || (printf forbidden >> "$1"); then exi
 for old in "$@"; do
   extras=()
   case "$old" in
+    *1.5*) version=1.5; flags=(-DOLD11 -DTEST_FIXTURES); extras=("$old/src/Versions.swift") ;;
     *1.3*) version=1.3; flags=(-DOLD11 -DTEST_FIXTURES); extras=("$old/src/Versions.swift") ;;
     *1.2*) version=1.2; flags=(-DOLD11 -DTEST_FIXTURES); extras=("$old/src/Versions.swift") ;;
     *1.1*) version=1.1; flags=(-DOLD11) ;;

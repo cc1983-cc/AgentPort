@@ -1,8 +1,8 @@
-# AgentPort 1.5
+# AgentPort 1.6
 
 macOS 13+ 原生 SwiftUI 工具，不需要第三方依赖或网络服务。最终用户只需解压发布包。操作方法及限制见随包《使用说明》。
 
-1.5 集成 AgentPort-Art 设计资源。构建时先复制原始 macOS ICNS 和两套透明 PNG 横标，再对应用签名。窗口根据系统外观使用浅底或深底标志。完整设计素材保存在源码的 AgentPort-Art 目录，含矢量图、Windows 图标和设计说明，不是额外的运行依赖。数据格式与 1.3 一致。
+1.6 沿用 AgentPort-Art 原图标与深浅横标。src/Harbor.swift 提供青绿、暖橙和墨紫配色，自绘海港插画、圆角高光、厚边、内凹输入框和按压反馈。主操作按钮遵循系统“减弱动态效果”设置。数据格式和迁移引擎不变，应用不依赖外置资源。
 
 ## 本地构建和回归测试
 
@@ -13,8 +13,8 @@ bash build.sh
 bash tests/run.sh
 bash tests/merge.sh
 bash tests/views.sh
-# 可选：提供旧版源码目录，分别生成旧版样本再由 1.5 还原
-bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2 ../AgentPort-1.3
+# 可选：提供旧版源码目录，分别生成旧版样本再由 1.6 还原
+bash tests/run.sh ../AgentPort ../AgentPort-1.1 ../AgentPort-1.2 ../AgentPort-1.3 ../AgentPort-1.5
 ```
 
 构建生成双架构应用、临时签名和发布 ZIP。测试需 macOS 自带的 sandbox-exec，测试进程禁止网络、真实主目录数据读取和临时测试目录外的文件写入。测试会刻意尝试读取和追加项目中专门创建的边界探针，两次 Operation not permitted 属于预期。回归测试在临时目录内建立模拟主目录，以发布 ZIP 解压后的应用为复制样本，验证压缩、损坏检测、目录冲突、密码错误、切换故障回滚、链接、取消清理、进度单调性与签名。界面测试使用离屏 SwiftUI 组件，按窗口外观验证浅色和深色变化，不修改系统外观，渲染结果位于 build/previews。UI_TEST 只用于测试，发布版本不包含模拟主目录入口。
